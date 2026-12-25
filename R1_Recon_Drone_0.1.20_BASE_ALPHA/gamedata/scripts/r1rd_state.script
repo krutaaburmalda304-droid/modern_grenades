@@ -1,0 +1,56 @@
+-- Only scalar save data is kept here. Online references live in r1rd_bind.
+local data={version=1,serial=0,objects={},selected=nil,glasses=false,jammers={}}
+function all() return data end
+function fresh_uid(obj)
+    data.serial=data.serial+1
+    return obj:name()..":"..tostring(now())..":"..data.serial
+end
+function now()
+    local y,m,d,h,n,s,ms=game.get_game_time():get(0,0,0,0,0,0,0)
+    return r1rd_logic.calendar_seconds(y,m,d,h,n,s)+(ms or 0)/1000
+end
+function get(uid,section)
+    local s=data.objects[uid]
+    if not s and section then
+        local def=r1rd_logic.items[section]
+        s={section=section,uid=uid,slots={},hp=def and def.hp or 1}
+        if def and def.kind=="battery" then s.capacity=def.capacity;s.wh=def.capacity end
+        if def and def.kind=="link" then s.remaining=def.length end
+        data.objects[uid]=s
+    end
+    return s
+end
+function station_tick(s)
+    local n=now();local a=s.last_charge or n;s.last_charge=n
+    if not s.deployed or n<=a then return end
+    local batteries={}
+    for _,uid in ipairs(s.batteries or {}) do
+        local b=get(uid);if b and b.capacity then batteries[#batteries+1]=b end
+    end
+    r1rd_logic.charge(batteries,r1rd_logic.solar_wh(a,n,r1rd_logic.items[s.section].watts,s.exposure or 0))
+end
+function advance_stations()
+    for _,s in pairs(data.objects) do if s.batteries then station_tick(s) end end
+end
+function save(t)
+    advance_stations();t.r1rd=r1rd_logic.copy(data)
+    for _,s in pairs(t.r1rd.objects) do
+        if s.flight then s.flight.patrol=nil;if s.flight.nav then s.flight.nav.next_check=nil end end
+    end
+end
+function load(t)
+    if t.r1rd and t.r1rd.version==1 then data=r1rd_logic.copy(t.r1rd)
+    else data={version=1,serial=0,objects={},selected=nil,glasses=false,jammers={}} end
+    for _,s in pairs(data.objects) do
+        if s.flight then s.flight.patrol=nil;if s.flight.nav then s.flight.nav.next_check=nil end end
+    end
+end
+
+-- Seed only newly encountered stock; never reset a saved or resold battery.
+function supply(s,se)
+    if s.supply_checked then return end
+    s.supply_checked=true
+    if s.section~="r1rd_battery" or not se or se.parent_id==65535 then return end
+    local owner=alife():object(se.parent_id)
+    if owner and owner:name():find("baraholka_trader",1,true) then s.wh=s.capacity*.5 end
+end

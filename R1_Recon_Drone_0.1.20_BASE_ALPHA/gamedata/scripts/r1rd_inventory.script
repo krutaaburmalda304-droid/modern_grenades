@@ -1,0 +1,225 @@
+local pending={}
+local dirty=false
+local function in_box(s,obj)
+    local p=obj and obj:parent()
+    return p and s.box and p:id()==s.box.id and p:name()==s.box.name
+end
+function busy(s,slot)
+    if slot then return s.transfers and s.transfers[slot]~=nil end
+    return s.transfers and next(s.transfers)~=nil or false
+end
+local function reserved(uid)
+    for _,state in pairs(r1rd_state.all().objects) do
+        for _,t in pairs(state.transfers or {}) do if t.new==uid or t.old==uid then return true end end
+    end
+    return false
+end
+local function tactical_glasses(uid) end -- Extended issues the glasses on installation.
+function settle(s)
+    for slot,t in pairs(s.transfers or {}) do
+        local new=t.new and r1rd_bind.object(t.new);local old=t.old and r1rd_bind.object(t.old)
+        local complete=(not t.new or in_box(s,new)) and (not t.old or actor_has(old))
+        local key=s.uid..":"..slot;pending[key]=pending[key] or time_global()
+        if complete then
+            if slot=="charge" then
+                if t.old then for i=#s.batteries,1,-1 do if s.batteries[i]==t.old then table.remove(s.batteries,i) end end end
+                if t.new then s.batteries[#s.batteries+1]=t.new end
+            else s.slots[slot]=t.new;if t.new then tactical_glasses(t.new) end end
+            s.transfers[slot]=nil;pending[key]=nil;s.revision=(s.revision or 0)+1
+        elseif time_global()-pending[key]>5000 then
+            -- Keep all physical items. Reconcile against their actual parents.
+            if slot~="charge" then s.slots[slot]=in_box(s,new) and t.new or (in_box(s,old) and t.old or nil) end
+            s.transfers[slot]=nil;pending[key]=nil;s.revision=(s.revision or 0)+1
+            r1rd_core.message("transfer_failed")
+        end
+    end
+end
+local function transfer(s,slot,new,old)
+    if busy(s,slot) then return false,"installing" end
+    local uid=new and r1rd_bind.uid(new);local previous=old and r1rd_bind.uid(old)
+    if (new and not uid) or (old and not previous) then return false,"wait" end
+    if (uid and reserved(uid)) or (previous and reserved(previous)) then return false,"installing" end
+    local box=resolve(s.box);if not box then return false,"wait" end
+    s.transfers=s.transfers or {};s.transfers[slot]={new=uid,old=previous}
+    s.revision=(s.revision or 0)+1
+    if old then box:transfer_item(old,db.actor) end
+    if new then db.actor:transfer_item(new,box) end
+    return true
+end
+function reset() pending={};dirty=false end
+function ref(obj) return {id=obj:id(),name=obj:name()} end
+function resolve(r)
+    local o=r and level.object_by_id(r.id)
+    if o and o:name()==r.name then return o end
+end
+function server(r)
+    local o=r and alife_object(r.id)
+    if o and o:name()==r.name then return o end
+end
+function actor_has(obj) local p=obj and obj:parent();return p and db.actor and p:id()==db.actor:id() end
+function accessible(obj)
+    return obj and db.actor and (actor_has(obj) or (not obj:parent() and obj:position():distance_to(db.actor:position())<=3))
+end
+function items(owner)
+    local t={};local f=function(_,o) t[#t+1]=o end
+    if owner:id()==db.actor:id() then owner:iterate_inventory(f,owner) else owner:iterate_inventory_box(f,owner) end
+    return t
+end
+function ensure_box(s,owner)
+    local se=server(s.box)
+    if not se then
+        local p=db.actor:position()
+        se=alife_create("hidden_box",p,db.actor:level_vertex_id(),db.actor:game_vertex_id())
+        if not se then return nil end
+        s.box={id=se.id,name=se:name()};s.box_level=level.name()
+    end
+    if s.box_level~=level.name() and actor_has(owner) then
+        alife():teleport_object(se.id,db.actor:game_vertex_id(),db.actor:level_vertex_id(),db.actor:position())
+        s.box_level=level.name()
+    end
+    alife():set_switch_online(se.id,true);alife():set_switch_offline(se.id,false)
+    return resolve(s.box)
+end
+function defaults(s,owner)
+    local box=ensure_box(s,owner);if not box then return end
+    if not s.initialized then
+        -- Only once, persisted with the platform. Battery and firmware are purchased separately.
+        for _,sec in ipairs({"r1rd_camera","r1rd_props"}) do
+            alife_create(sec,box:position(),db.actor:level_vertex_id(),db.actor:game_vertex_id(),box:id())
+        end
+        s.initialized=true;s.autofit=true
+    end
+    return box
+end
+function module(s,slot)
+    if slot=="link" or slot=="thermal" then return end -- Old saves retain physical spools as inert cargo.
+    local uid=s.slots[slot];local o=uid and r1rd_bind.object(uid)
+    if not o then return end
+    local p=o:parent()
+    if not p or not s.box or p:id()~=s.box.id or p:name()~=s.box.name then
+        if not busy(s,slot) then s.slots[slot]=nil end;return
+    end
+    return r1rd_logic.items[o:section()],r1rd_state.get(uid),o
+end
+function install(s,obj)
+    if s.flight then return false,"land_first" end
+    local d=r1rd_logic.items[obj:section()];if not d then return false,"no_module" end
+    local allowed=false;for _,v in ipairs(r1rd_logic.slots) do if d.kind==v then allowed=true end end
+    if not allowed then return false,"no_module" end
+    if busy(s,d.kind) then return false,"installing" end
+    local owner=r1rd_bind.object(s.uid);if not accessible(owner) then return false,"nearby" end
+    if not actor_has(obj) then return false,"unavailable" end
+    local box=ensure_box(s,owner);if not box then return false,"wait" end
+    local _,_,previous=module(s,d.kind)
+    return transfer(s,d.kind,obj,previous)
+end
+function uninstall(s,slot)
+    if s.flight then return false,"land_first" end
+    if not accessible(r1rd_bind.object(s.uid)) then return false,"nearby" end
+    local _,_,obj=module(s,slot);local box=resolve(s.box)
+    if busy(s,slot) then return false,"installing" end
+    if obj and box then return transfer(s,slot,nil,obj) end
+    s.slots[slot]=nil;return true
+end
+function mass(s)
+    local box=resolve(s.box);local total,cargo=0,0
+    if box then
+        for _,o in ipairs(items(box)) do
+            local w=o:weight();total=total+w
+            local uid=r1rd_bind.uid(o);local mounted=false
+            for _,v in pairs(s.slots) do if uid==v then mounted=true;break end end
+            if not mounted then cargo=cargo+w end
+        end
+    end
+    return total,cargo
+end
+function refresh(s,obj)
+    if s.slots then s.slots.link=nil end -- Retire old mounting; do not delete the item.
+    local d=r1rd_logic.items[s.section]
+    local box=resolve(s.box)
+    if d.kind=="platform" and (actor_has(obj) or s.flight) then box=defaults(s,obj)
+    elseif d.kind=="station" and actor_has(obj) and s.box then box=ensure_box(s,obj) end
+    if box then
+        settle(s)
+        -- Containers cannot contain drone platforms/stations. This also prevents
+        -- putting a platform inside its own hidden box and recursive mass growth.
+        for _,o in ipairs(items(box)) do
+            local md=r1rd_logic.items[o:section()]
+            if md and (md.kind=="platform" or md.kind=="station") then
+                box:transfer_item(o,db.actor);r1rd_core.message("nested_container")
+            end
+        end
+        if s.autofit then
+            local found=0
+            for _,o in ipairs(items(box)) do
+                local md=r1rd_logic.items[o:section()];local uid=r1rd_bind.uid(o)
+                if md and uid and (md.kind=="camera" or md.kind=="props" or md.kind=="firmware") and not s.slots[md.kind] then s.slots[md.kind]=uid end
+            end
+            for _,k in ipairs({"camera","props","firmware"}) do if s.slots[k] then found=found+1 end end
+            if found==3 then s.autofit=nil end
+        end
+        -- Recover missing slot assignments, including batteries placed through
+        -- the cargo UI or left unassigned by 0.1.0's asynchronous transfer bug.
+        if d.kind=="platform" then
+            local contents=items(box)
+            table.sort(contents,function(a,b)
+                local sa=r1rd_state.get(r1rd_bind.uid(a));local sb=r1rd_state.get(r1rd_bind.uid(b))
+                local ca=sa and sa.wh or 0;local cb=sb and sb.wh or 0
+                if ca~=cb then return ca>cb end;return a:id()<b:id()
+            end)
+            for _,slot in ipairs(r1rd_logic.slots) do
+                local mounted=module(s,slot)
+                if not mounted and not busy(s,slot) then
+                    for _,o in ipairs(contents) do
+                        local md=r1rd_logic.items[o:section()];local uid=r1rd_bind.uid(o)
+                        if md and uid and md.kind==slot then
+                            s.slots[slot]=uid;s.revision=(s.revision or 0)+1;tactical_glasses(uid);break
+                        end
+                    end
+                end
+            end
+        end
+        local total,cargo=mass(s);s.total_mass=total;s.cargo_mass=cargo
+        if math.abs(obj:weight()-(d.mass+total))>.0001 then
+            obj:set_weight(d.mass+total);dirty=dirty or actor_has(obj) or false;s.revision=(s.revision or 0)+1
+        end
+    end
+end
+function flush_weight()
+    if dirty and db.actor then db.actor:update_weight() end
+    dirty=false
+end
+function load_info(s)
+    local d=r1rd_logic.items[s.section];local total,cargo=mass(s);local props=module(s,"props")
+    local held=s.flight and s.flight.grip and r1rd_grip.mass(s) or 0
+    total=total+held;cargo=cargo+held
+    local nominal=d.payload*(props and props.lift or 1)
+    local capacity=nominal+2
+    return {total=total,cargo=cargo,mass=d.mass+total,capacity=capacity,percent=100*total/capacity,nominal=nominal}
+end
+function cargo(s)
+    if s.flight then return false,"land_first" end
+    if busy(s) then return false,"installing" end
+    local o=r1rd_bind.object(s.uid)
+    if not accessible(o) then return false,"nearby" end
+    local b=ensure_box(s,o);if not b then return false,"wait" end
+    hide_hud_inventory();b:use(db.actor);return true
+end
+function station_insert(s,obj)
+    if not accessible(r1rd_bind.object(s.uid)) then return false,"nearby" end
+    r1rd_state.station_tick(s)
+    local d=r1rd_logic.items[obj:section()]
+    if not d or d.kind~="battery" or not actor_has(obj) then return false,"battery_required" end
+    s.batteries=s.batteries or {};if #s.batteries>=2 then return false,"station_full" end
+    local owner=r1rd_bind.object(s.uid);local box=owner and ensure_box(s,owner)
+    if not box then return false,"wait" end
+    return transfer(s,"charge",obj,nil)
+end
+function station_remove(s,uid)
+    if not accessible(r1rd_bind.object(s.uid)) then return false,"nearby" end
+    r1rd_state.station_tick(s)
+    local b=resolve(s.box);local o=r1rd_bind.object(uid)
+    if not b or not o then return false,"wait" end
+    if not in_box(s,o) then return false,"unavailable" end
+    return transfer(s,"charge",nil,o)
+end

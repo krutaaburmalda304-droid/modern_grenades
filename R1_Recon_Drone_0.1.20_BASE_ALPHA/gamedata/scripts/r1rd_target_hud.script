@@ -1,0 +1,65 @@
+-- Target-anchored scan UI. Public optics snapshots; fixed pool, no full-world work.
+local factions={stalker=true,bandit=true,csky=true,dolg=true,freedom=true,killer=true,
+    army=true,ecolog=true,monolith=true,greh=true,renegade=true,isg=true}
+local segments={{-1,-1,5,1,0,0},{-1,-1,1,6,0,0},{1,-1,5,1,-5,0},{1,-1,1,6,0,0},
+    {-1,1,5,1,0,0},{-1,1,1,6,0,-6},{1,1,5,1,-5,0},{1,1,1,6,0,-6}}
+local function line(parent,w,h)
+    local p=CUIStatic();p:SetAutoDelete(true);parent:AttachChild(p)
+    p:SetWndSize(vector2():set(w,h));p:InitTexture("r1\\recon_drone\\ui_white");p:SetStretchTexture(true)
+    return p
+end
+local function text(parent,shadow)
+    local p=CUITextWnd();p:SetAutoDelete(true);parent:AttachChild(p)
+    p:SetFont(GetFontLetterica16Russian());p:SetTextComplexMode(false);p:SetWndSize(vector2():set(116,25))
+    p:SetTextColor(shadow and GetARGB(255,0,0,0) or GetARGB(255,250,251,253));return p
+end
+function create(parent)
+    local h={slots={}}
+    for i=1,8 do
+        local root=CUIWindow();root:SetAutoDelete(true);parent:AttachChild(root)
+        root:SetWndPos(vector2():set(0,0));root:SetWndSize(vector2():set(140,100));root:Enable(false);root:Show(false)
+        local t={root=root,edges={},shadows={}}
+        for j=1,8 do t.shadows[j]=line(root,1,1);t.shadows[j]:SetTextureColor(GetARGB(225,0,0,0));t.edges[j]=line(root,1,1) end
+        t.icon=CUIStatic();t.icon:SetAutoDelete(true);root:AttachChild(t.icon)
+        t.icon:SetWndPos(vector2():set(22,-22));t.icon:SetWndSize(vector2():set(18,24));t.icon:SetStretchTexture(true)
+        t.shadow=text(root,true);t.text=text(root,false)
+        t.progress_back=line(root,49,3);t.progress_back:SetTextureColor(GetARGB(230,0,0,0))
+        t.progress=line(root,1,1.4);t.progress:SetTextureColor(GetARGB(255,255,192,93))
+        h.slots[i]=t
+    end
+    function h:update(s)
+        local contacts=s and r1rd_optics.contacts() or {}
+        for i,t in ipairs(self.slots) do
+            local c=contacts[i];local p=c and r1rd_optics.contact_position(c)
+            local x,y;if p then x,y=r1rd_optics.project(p) end
+            local visible=x and x>22 and x<930 and y>48 and y<700
+            t.root:Show(not not visible)
+            if visible then
+                t.root:SetWndPos(vector2():set(x,y))
+                local progress=c.progress or 0;local ready=progress>=1
+                local radius=ready and 9 or 18-9*progress;local height=radius*1.33
+                local color=ready and GetARGB(235,249,251,255) or GetARGB(255,255,192,93)
+                for j,r in ipairs(segments) do
+                    local ex,ey=radius*r[1]+r[5],height*r[2]+r[6]
+                    t.shadows[j]:SetWndPos(vector2():set(ex-.6,ey-.7));t.shadows[j]:SetWndSize(vector2():set(r[3]+1.2,r[4]+1.4))
+                    t.edges[j]:SetWndPos(vector2():set(ex,ey));t.edges[j]:SetWndSize(vector2():set(r[3],r[4]));t.edges[j]:SetTextureColor(color)
+                end
+                local icon=factions[c.faction] and 'ui_mm_faction_'..c.faction or c.faction=='zombied' and 'ui_inGame4_ico_zombied'
+                t.icon:Show(ready and icon~=nil)
+                if ready and icon and t.texture~=icon then t.icon:InitTexture(icon);t.icon:SetStretchTexture(true);t.texture=icon end
+                local caption=ready and string.format(r1rd_core.text('hud_target_distance'),c.distance)
+                    or string.format(r1rd_core.text('hud_scanning'),math.floor(progress*100))
+                if ready and not icon then caption='? / '..caption end
+                local x=ready and icon and 43 or 22;local y=ready and -16 or -22
+                if t.caption~=caption then t.shadow:SetText(caption);t.text:SetText(caption);t.caption=caption end
+                t.shadow:SetWndPos(vector2():set(x+.7,y+1));t.text:SetWndPos(vector2():set(x,y));t.text:SetTextColor(color)
+                t.progress_back:Show(not ready);t.progress:Show(not ready)
+                if not ready then
+                    t.progress_back:SetWndPos(vector2():set(22,1));t.progress:SetWndPos(vector2():set(23,1.8))
+                    t.progress:SetWndSize(vector2():set(math.max(.1,47*progress),1.4))
+                end
+            end
+        end
+    end
+    return h
+end

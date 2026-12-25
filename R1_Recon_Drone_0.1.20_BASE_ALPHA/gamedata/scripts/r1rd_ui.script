@@ -1,0 +1,259 @@
+local menu,hud,label,cross,marker,hudpanel,instruments,targetmarkers
+local tr=r1rd_core.text
+local function text(parent,x,y,w,h,size)
+    local t=CUITextWnd();t:SetAutoDelete(true);parent:AttachChild(t)
+    t:SetWndPos(vector2():set(x,y));t:SetWndSize(vector2():set(w,h));t:SetFont(size or GetFontLetterica18Russian())
+    t:SetTextColor(GetARGB(255,216,226,207));t:SetTextComplexMode(true);return t
+end
+local function panel(parent,x,y,w,h,alpha)
+    local t=CUIStatic();t:SetAutoDelete(true);parent:AttachChild(t);t:SetWndPos(vector2():set(x,y));t:SetWndSize(vector2():set(w,h))
+    t:InitTexture("r1\\recon_drone\\ui_white");t:SetStretchTexture(true);t:SetTextureColor(GetARGB(alpha,12,20,21));return t
+end
+local function item_name(s)
+    local name=game.translate_string("st_"..s.section)
+    if s.capacity then name=name..string.format(" [%.0f%%]",100*s.wh/s.capacity) end
+    if s.remaining then name=name..string.format(" [%.0f m]",s.remaining) end
+    return name
+end
+local categories={
+    {"flight","r1rd_light"},{"route","r1rd_fw_tactical"},{"modules","r1rd_battery"},
+    {"cargo","r1rd_cargo"},{"service","r1rd_props_lift"}
+}
+local function icon(parent,x,y,section,size)
+    local t=CUIStatic();t:SetAutoDelete(true);parent:AttachChild(t)
+    t:SetWndPos(vector2():set(x,y));t:SetWndSize(vector2():set(size,size))
+    return t
+end
+local function set_icon(t,section)
+    if not section then t:Show(false);return end
+    local ini=system_ini();local x=ini:r_u32(section,"inv_grid_x")*50;local y=ini:r_u32(section,"inv_grid_y")*50
+    local w=ini:r_u32(section,"inv_grid_width")*50;local h=ini:r_u32(section,"inv_grid_height")*50
+    t:InitTexture(ini:r_string(section,"icons_texture"))
+    t:SetTextureRect(Frect():set(x,y,x+w,y+h));t:SetStretchTexture(true);t:Show(true)
+end
+class "drone_menu" (CUIScriptWnd)
+function drone_menu:__init(s) super()
+    self.context=s;self.page=1;self.rows={};self.actions={};self.category="flight";self.tabs={};self.row_icons={}
+    self:SetWndRect(Frect():set(0,0,1024,768));self:SetAutoDelete(true)
+    panel(self,114,94,804,588,245);self.title=text(self,142,116,744,28);self.title:SetText(tr("title"))
+    self.subtitle=text(self,142,148,744,78)
+    local xml=CScriptXmlInit();xml:ParseFile("r1rd_menu.xml")
+    for i,c in ipairs(categories) do
+        local key=c[1]
+        local b=xml:Init3tButton("tab",self);b:SetWndPos(vector2():set(142,234+(i-1)*72));b:SetWndSize(vector2():set(160,64))
+        b:TextControl():SetText(tr("tab_"..key));local name="r1rd_tab_"..key;self:Register(b,name)
+        local pic=icon(self,148,242+(i-1)*72,c[2],30);set_icon(pic,c[2])
+        self.tabs[i]={button=b,icon=pic,key=key}
+        self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self.category=key;self.page=1;self:refresh() end)
+    end
+    for i=1,12 do
+        local button=xml:Init3tButton("row",self);button:SetWndPos(vector2():set(326,234+(i-1)*34));button:SetWndSize(vector2():set(560,30))
+        self.row_icons[i]=icon(self,332,236+(i-1)*34,nil,26)
+        self.rows[i]=button;local name="r1rd_row_"..i;self:Register(button,name)
+        local index=i
+        self:AddCallback(name,ui_events.BUTTON_CLICKED,function() self:activate(index) end)
+    end
+    self:refresh()
+end
+function drone_menu:Close()
+    r1rd_core.clear_input();self:HideDialog();Unregister_UI("R1Drone");menu=nil
+end
+function drone_menu:Update()
+    CUIScriptWnd.Update(self)
+    local s=self.context
+    if s and self.revision~=(s.revision or 0) then self:refresh() end
+end
+function drone_menu:OnKeyboard(dik,action)
+    if action==ui_events.WINDOW_KEY_PRESSED and (dik==DIK_keys.DIK_ESCAPE or r1rd_keys.match("menu",dik)) then self:Close();return true end
+    return CUIScriptWnd.OnKeyboard(self,dik,action)
+end
+function drone_menu:add(label,action,category)
+    local section,best=nil,0
+    for key in pairs(r1rd_logic.items) do
+        local name=game.translate_string("st_"..key)
+        if #name>best and label:find(name,1,true) then section=key;best=#name end
+    end
+    self.actions[#self.actions+1]={label=label,run=action,category=category or self.build_category,icon=section}
+end
+function drone_menu:perform(fn,close)
+    if close then self:Close() end
+    local ok,err=fn();r1rd_core.result(ok,err)
+    if menu==self then self:refresh() end
+end
+function drone_menu:refresh()
+    self.actions={};self.build_category="flight";local s=self.context;local d=s and r1rd_logic.items[s.section]
+    self.revision=s and (s.revision or 0)
+    if d and d.kind=="platform" then
+        r1rd_core.select(s.uid)
+        local load=r1rd_inventory.load_info(s)
+        self.subtitle:SetText(item_name(s).."\\n"..string.format(tr("load_status"),100*s.hp/d.hp,load.mass,load.total,load.capacity,load.percent,load.cargo)..(r1rd_inventory.busy(s) and "\\n"..tr("installing") or ""))
+        if s.flight and self.category=="route" then
+            self.build_category="route"
+            local plan=r1rd_nav.route(s)
+            self.subtitle:SetText(item_name(s).."\\n"..string.format(tr("route_info"),plan and #plan.points or 0,tr(plan and plan.loop and "loop_on" or "loop_off")))
+            for _,mode in ipairs({"route_add","route_start","route_loop","route_clear","patrol"}) do
+                local action=mode
+                self:add(tr(mode=="patrol" and "cmd_patrol" or mode),function() self:perform(function() return r1rd_core.command(action,s) end,action=="route_start" or action=="patrol") end)
+            end
+            self:add(tr("back"),function() self.category="flight";self.page=1;self:refresh() end)
+            self:render();return
+        end
+        self:add(tr("launch"),function() self:perform(function() return r1rd_core.launch(s) end,true) end)
+        if s.flight then
+            for _,mode in ipairs({"pickup","grip","routes","follow","return","land","manual","hover"}) do
+                local action=mode
+                self.build_category=(mode=="pickup" or mode=="grip") and "cargo" or "flight"
+                if action=="routes" then self:add(tr("routes"),function() self.category="route";self.page=1;self:refresh() end)
+                else self:add(tr("cmd_"..mode),function() self:perform(function() return r1rd_core.command(action,s) end,true) end) end
+            end
+        end
+        self.build_category="cargo"
+        self:add(tr("cargo"),function() self:perform(function() return r1rd_inventory.cargo(s) end,true) end)
+        if not s.flight then
+            self.build_category="modules"
+            for _,slot in ipairs(r1rd_logic.slots) do
+                local def,state=r1rd_inventory.module(s,slot);local k=slot
+                if state then self:add(tr("remove").." "..tr(slot).." / "..item_name(state),function() self:perform(function() return r1rd_inventory.uninstall(s,k) end) end) end
+            end
+            for _,o in ipairs(r1rd_inventory.items(db.actor)) do
+                local def=r1rd_logic.items[o:section()];local uid=r1rd_bind.uid(o)
+                if def and uid then
+                    for _,slot in ipairs(r1rd_logic.slots) do if def.kind==slot then
+                        local item_uid=uid
+                        self:add(tr("install").." "..item_name(r1rd_state.get(uid)),function()
+                            local obj=r1rd_bind.object(item_uid);if obj then self:perform(function() return r1rd_inventory.install(s,obj) end) end
+                        end)
+                    end end
+                end
+            end
+            self.build_category="service"
+            self:add(tr("repair"),function() self:perform(function() return r1rd_core.repair(s) end) end)
+        end
+        self.build_category="all"
+        self:add(tr("back"),function() self.context=nil;self.page=1;self:refresh() end)
+    elseif d and d.kind=="station" then
+        r1rd_state.station_tick(s)
+        local owner=r1rd_bind.object(s.uid);if owner then r1rd_inventory.ensure_box(s,owner) end
+        self.subtitle:SetText(item_name(s).."\\n"..string.format(tr("station_info"),(s.exposure or 0)*100,#(s.batteries or {})))
+        self:add(tr(s.deployed and "pack" or "deploy"),function()
+            self:perform(function() return s.deployed and r1rd_core.station_pack(s) or r1rd_core.station_deploy(s) end,true)
+        end)
+        for _,uid in ipairs(s.batteries or {}) do
+            local battery_uid=uid;local b=r1rd_state.get(uid)
+            if b then self:add(tr("extract").." "..item_name(b),function() self:perform(function() return r1rd_inventory.station_remove(s,battery_uid) end) end) end
+        end
+        if #(s.batteries or {})<2 then
+            for _,o in ipairs(r1rd_inventory.items(db.actor)) do
+                local def=r1rd_logic.items[o:section()];local uid=r1rd_bind.uid(o)
+                if def and def.kind=="battery" and uid then
+                    local battery_uid=uid
+                    self:add(tr("insert").." "..item_name(r1rd_state.get(uid)),function()
+                        local battery=r1rd_bind.object(battery_uid);if battery then self:perform(function() return r1rd_inventory.station_insert(s,battery) end) end
+                    end)
+                end
+            end
+        end
+        self.build_category="all"
+        self:add(tr("back"),function() self.context=nil;self.page=1;self:refresh() end)
+    else
+        self.subtitle:SetText(tr("select"))
+        local options={}
+        for _,b in r1rd_bind.each() do
+            local s2=r1rd_state.get(b.uid);local def=s2 and r1rd_logic.items[s2.section]
+            if def and (def.kind=="platform" or def.kind=="station") and (r1rd_inventory.accessible(b.object) or s2.flight) then options[#options+1]=s2 end
+        end
+        table.sort(options,function(a,b) return a.uid<b.uid end)
+        for _,s2 in ipairs(options) do local target=s2;self:add(item_name(s2),function() self.context=target;self.page=1;self:refresh() end) end
+    end
+    self:render()
+end
+function drone_menu:render()
+    local s=self.context;local d=s and r1rd_logic.items[s.section];local platform=d and d.kind=="platform"
+    self.title:SetText(tr("title")..(platform and " / "..tr("tab_"..self.category) or ""))
+    for _,tab in ipairs(self.tabs) do
+        tab.button:Show(not not platform);tab.icon:Show(not not platform)
+        tab.button:TextControl():SetTextColor(tab.key==self.category and GetARGB(255,255,194,95) or GetARGB(255,210,220,196))
+    end
+    local actions={}
+    for _,a in ipairs(self.actions) do
+        if not platform or a.category==self.category or a.category=="all" then actions[#actions+1]=a end
+    end
+    if platform and #actions<=1 then
+        table.insert(actions,1,{label=tr(s.flight and "land_first" or self.category=="route" and "launch" or "empty_category")})
+    end
+    local pages=math.max(1,math.ceil(#actions/9));self.page=math.min(self.page,pages);self.visible={}
+    for i=1,9 do self.visible[i]=actions[(self.page-1)*9+i] end
+    self.visible[10]={label=tr("previous"),run=function() self.page=math.max(1,self.page-1);self:render() end}
+    self.visible[11]={label=tr("next").." ["..self.page.."/"..pages.."]",run=function() self.page=math.min(pages,self.page+1);self:render() end}
+    self.visible[12]={label=tr("close"),run=function() self:Close() end}
+    for i,b in ipairs(self.rows) do
+        local a=self.visible[i];b:Show(a~=nil);set_icon(self.row_icons[i],a and a.icon)
+        if a then b:TextControl():SetText(a.label) end
+    end
+end
+function drone_menu:activate(i) local a=self.visible[i];if a and a.run then a.run() end end
+function is_open() return menu~=nil end
+function close() if menu then menu:Close() end end
+function open(s)
+    if menu then menu:Close() end
+    r1rd_core.clear_input()
+    hide_hud_inventory();menu=drone_menu(s);menu:ShowDialog(true);Register_UI("R1Drone","r1rd_ui");return menu
+end
+function hud_update(s,notice)
+    local glasses=false
+    local active=r1rd_core.active()
+    if not hud then
+        hud=CUIScriptWnd();hud:SetWndRect(Frect():set(0,0,1024,768));hud:Enable(false)
+        hudpanel=panel(hud,30,46,760,130,190);label=text(hud,42,52,740,124)
+        cross=text(hud,505,374,30,32);cross:SetText("+")
+        marker=text(hud,390,190,390,48)
+        instruments=r1rd_hud.create(hud)
+        targetmarkers=r1rd_target_hud.create(hud)
+        level.add_dialog_to_render(hud)
+    end
+    local compact=s and s.flight and r1rd_core.option("compact_hud",true)
+    hud:Show(not menu and (s~=nil or notice~="" or not not (glasses and active)));cross:Show(s~=nil and not compact)
+    hudpanel:Show(not compact and (s~=nil or notice~=""));label:Show(not compact)
+    instruments:show(not not compact)
+    if compact then instruments:update(s,notice) end
+    targetmarkers:update(s)
+    local line=notice
+    if s and s.flight then
+        local f=s.flight;local _,b=r1rd_inventory.module(s,"battery");local seconds=b and r1rd_logic.flight_seconds(b.wh,f.watts or 1) or 0
+        line=string.format(tr("flight_hud"),b and 100*b.wh/b.capacity or 0,math.floor(seconds/60),math.floor(seconds%60),100*f.signal,tr(f.mode),r1rd_logic.dist(f.pos,f.home),f.cargo or 0,f.payload or 0,f.zoom,notice~="" and notice or tr("help"))
+
+        if r1rd_optics.summary()~="" then line=line.."\\n"..r1rd_optics.summary() end
+        if r1rd_artifacts and r1rd_artifacts.summary(s)~="" then line=line.."\\n"..r1rd_artifacts.summary(s) end
+    end
+    label:SetText(line);marker:Show(false)
+    if s and s.flight then
+        local held=r1rd_grip.object(s)
+        local grip_text=held and game.translate_string(system_ini():r_string(held:section(),"inv_name")) or tr("empty")
+        line=line.."\\n"..tr("grip_slot")..": "..grip_text
+        if s.flight.mode=="route" and s.flight.nav then line=line..string.format(" [%d/%d]",s.flight.nav.index,#s.flight.nav.points) end
+        label:SetText(line)
+    end
+    if glasses and active and not s then
+        local f=active.flight;local pos=f.signal>.05 and f.pos or f.last_contact
+        if f.signal>.05 then f.last_contact=r1rd_logic.copy(f.pos);f.last_contact_time=time_global() end
+        if pos then
+            -- World direction indicator projected in the current camera basis, clamped at edges.
+            local c=device().cam_pos;local dir=device().cam_dir;local top=device().cam_top
+            local dx,dy,dz=pos.x-c.x,pos.y-c.y,pos.z-c.z
+            local depth=dx*dir.x+dy*dir.y+dz*dir.z
+            local rx,ry,rz=top.y*dir.z-top.z*dir.y,top.z*dir.x-top.x*dir.z,top.x*dir.y-top.y*dir.x
+            local scale=384/math.tan(math.rad(device().fov)/2)
+            local x=512+(dx*rx+dy*ry+dz*rz)*scale/math.max(1,depth)
+            local y=384-(dx*top.x+dy*top.y+dz*top.z)*scale/math.max(1,depth)
+            marker:SetWndPos(vector2():set(r1rd_logic.clamp(x,30,800),r1rd_logic.clamp(y,140,690)));marker:Show(true)
+            marker:SetText(tr("own_drone")..string.format(" / %.0f m",r1rd_logic.dist(pos,c))..(f.signal>.05 and "" or " / "..tr("stale")))
+        end
+    end
+end
+function clear()
+    if menu then menu:Close() end
+    if hud and level.present() then level.remove_dialog_to_render(hud) end
+    hud=nil;label=nil;cross=nil;marker=nil;hudpanel=nil;instruments=nil;targetmarkers=nil
+end
+
+

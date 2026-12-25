@@ -1,0 +1,54 @@
+function v(p,y,z) if type(p)=="number" then return vector():set(p,y,z) end;return vector():set(p.x,p.y,p.z) end
+function p(o) return {x=o.x,y=o.y,z=o.z} end
+function ray(origin,dir,range,ignore,extra)
+    local q=ray_pick();q:set_position(v(origin));q:set_direction(v(dir));q:set_range(range);q:set_flags(3)
+    if ignore then q:set_ignore_object(ignore) end
+    if extra then q:set_ignore_object(extra) end
+    if q:query() then return q:get_distance(),q:get_object(),q:get_normal(),true end
+    return range,nil,nil,false
+end
+function visible(origin,target,ignore,target_obj,extra)
+    local length=r1rd_logic.dist(origin,target);if length<.01 then return true end
+    local d={x=(target.x-origin.x)/length,y=(target.y-origin.y)/length,z=(target.z-origin.z)/length}
+    local hit,obj=ray(origin,d,length,ignore,extra)
+    return hit>=length-.18 or (obj and target_obj and obj:id()==target_obj:id())
+end
+-- Swept center + bounding support rays. Stops before both static and dynamic hits.
+function sweep(origin,target,radius,ignore,extra)
+    local distance=r1rd_logic.dist(origin,target);if distance<.00001 then return target,false end
+    local d={x=(target.x-origin.x)/distance,y=(target.y-origin.y)/distance,z=(target.z-origin.z)/distance}
+    local allowed=distance
+    for _,offset in ipairs({{0,0,0},{radius,0,0},{-radius,0,0},{0,radius*.4,0},{0,-radius*.4,0},{0,0,radius},{0,0,-radius}}) do
+        local o={x=origin.x+offset[1],y=origin.y+offset[2],z=origin.z+offset[3]}
+        local hit,hit_obj,_,has_hit=ray(o,d,distance+radius*.25+.04,ignore,extra)
+        if has_hit then
+            if debug_trace then debug_trace(o,d,hit,hit_obj,offset) end
+            allowed=math.min(allowed,math.max(0,hit-radius*.25-.04))
+        end
+    end
+    return r1rd_logic.lerp(origin,target,allowed/distance),allowed<distance-.001
+end
+-- The lowest support ray is .4r below the root and stops .25r+.04
+-- before contact. Landing must bridge that clearance, including terrain offset.
+function landing_clearance(radius) return radius*.65+.08 end
+function freeze(obj)
+    local sh=obj:get_physics_shell()
+    if sh then sh:freeze();sh:set_linear_vel(v(0,0,0));sh:set_angular_vel(v(0,0,0));return true end
+    return false
+end
+function move(obj,pos,yaw,pitch,roll)
+    obj:force_set_position(v(pos),false)
+    obj:force_set_rotation(v(yaw or 0,pitch or 0,roll or 0),false)
+end
+function ground(pos,ignore,extra)
+    local dist,_,normal,hit=ray(pos,{x=0,y=-1,z=0},160,ignore,extra)
+    if hit then return {x=pos.x,y=pos.y-dist+.03,z=pos.z},normal end
+end
+function deploy_position(radius)
+    local actor=db.actor;local a=actor:position();local dir=actor:direction()
+    local target={x=a.x+dir.x*(radius+1.4),y=a.y+1.3,z=a.z+dir.z*(radius+1.4)}
+    if not visible({x=a.x,y=a.y+1.3,z=a.z},target,actor) then return end
+    local ground,n=ground(target,actor)
+    if not ground or not n or n.y<.8 or math.abs(ground.y-a.y)>1.8 then return end
+    return ground
+end

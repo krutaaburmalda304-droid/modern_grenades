@@ -1,0 +1,147 @@
+-- Explicit waypoint flight and conservative, bounded landing-site checks.
+-- Persistent state contains only scalar coordinates, never engine references.
+local function copy(p) return r1rd_logic.copy(p) end
+local function dist(a,b) return r1rd_logic.dist(a,b) end
+local function segment(a,b,r,obj,held)
+    local _,blocked=r1rd_world.sweep(a,b,r,obj,held);return not blocked
+end
+local function approach(a,b,step)
+    local d=dist(a,b);return r1rd_logic.lerp(a,b,d>0 and math.min(1,step/d) or 1)
+end
+function route(s)
+    if not s.route or s.route.level~=level.name() then return nil end
+    return s.route
+end
+function stop(s,key)
+    s.flight.mode="hover";s.flight.nav=nil;s.revision=(s.revision or 0)+1
+    if key=="landing_moved" or key=="landing_unsafe" or key=="route_blocked" then s.flight.velocity={x=0,y=0,z=0} end
+    if key then r1rd_core.message(key) end
+end
+local function surface(p,obj,held)
+    local q=ray_pick();q:set_position(r1rd_world.v(p));q:set_direction(r1rd_world.v(0,-1,0))
+    q:set_range(6);q:set_flags(3);q:set_ignore_object(obj)
+    if held then q:set_ignore_object(held) end
+    if not q:query() or q:get_object() then return end
+    local n=q:get_normal();if not n or n.y<.92 then return end
+    local m=q:get_result();local name=(m.material_name or ""):lower()
+    if (m.material_injurious_speed or 0)>0 or name:find("water",1,true) or name:find("liquid",1,true) then return end
+    return {x=p.x,y=p.y-q:get_distance()+.03,z=p.z}
+end
+function safe_site(site,r,obj,held)
+    local actor=db.actor:position()
+    if dist(site,actor)<r+1.6 then return false end
+    for _,o in ipairs({{0,0},{r,0},{-r,0},{0,r},{0,-r},{r*.7,r*.7},{-r*.7,r*.7},{r*.7,-r*.7},{-r*.7,-r*.7}}) do
+        local g=surface({x=site.x+o[1],y=site.y+2,z=site.z+o[2]},obj,held)
+        if not g or math.abs(g.y-site.y)>.18 then return false end
+    end
+    local blocked,count=false,0
+    level.iterate_nearest(r1rd_world.v(site),8,function(o)
+        count=count+1
+        if count>64 then blocked=true;return true end
+        if o:id()==obj:id() or (held and o:id()==held:id()) then return false end
+        if IsAnomaly(o) and o:inside(r1rd_world.v(site),r+.5) then blocked=true
+        elseif (IsStalker(o) or IsMonster(o)) and dist(site,o:position())<r+1.5 then blocked=true end
+        return blocked
+    end)
+    if blocked then return false end
+    local clearance=r1rd_world.landing_clearance(r)+.1
+    local low={x=site.x,y=site.y+clearance,z=site.z}
+    for i=0,7 do
+        local a=i*math.pi/4
+        if not r1rd_world.visible(low,{x=low.x+math.sin(a)*(r+.3),y=low.y,z=low.z+math.cos(a)*(r+.3)},obj,nil,held) then return false end
+    end
+    return segment({x=site.x,y=site.y+3,z=site.z},low,r,obj,held)
+end
+function pickup_plan(s,obj)
+    local f=s.flight;local a=db.actor:position();local r=r1rd_logic.items[s.section].radius;local held=r1rd_grip.object(s)
+    for _,radius in ipairs({3,5,7}) do
+        for i=0,7 do
+            local angle=i*math.pi/4
+            local site=surface({x=a.x+math.sin(angle)*radius,y=a.y+2,z=a.z+math.cos(angle)*radius},obj,held)
+            if site and math.abs(site.y-a.y)<1.5 and safe_site(site,r,obj,held) then
+                for _,lift in ipairs({0,4,8}) do
+                    local height=math.max(f.pos.y,site.y+5)+lift
+                    local up={x=f.pos.x,y=height,z=f.pos.z}
+                    local over={x=site.x,y=height,z=site.z}
+                    local low={x=site.x,y=site.y+r1rd_world.landing_clearance(r)+.1,z=site.z}
+                    if segment(f.pos,up,r,obj,held) and segment(up,over,r,obj,held) and segment(over,low,r,obj,held) then
+                        return {points={up,over},index=1,site=site,actor=copy(a),next_check=0}
+                    end
+                end
+            end
+        end
+    end
+end
+function command(name,s)
+    local f=s.flight;local obj=r1rd_bind.object(s.uid);local r=r1rd_logic.items[s.section].radius
+    if name=="pickup" then
+        if not level.iterate_nearest then return false,"capability" end
+        local nav=pickup_plan(s,obj);if not nav then stop(s);return false,"no_landing_site" end
+        f.nav=nav;f.mode="pickup";f.lock=nil
+    elseif name=="route_add" then
+        local from=r1rd_core.camera_pos(s);local dir=r1rd_logic.direction(f.yaw,f.pitch)
+        local length,_,_,hit=r1rd_world.ray(from,dir,300,obj)
+        if not hit then return false,"no_point" end
+        local point={x=from.x+dir.x*length,y=math.max(f.pos.y,from.y+dir.y*length+4),z=from.z+dir.z*length}
+        local plan=route(s) or {level=level.name(),points={},loop=false}
+        if #plan.points>=16 then return false,"route_full" end
+        local previous=plan.points[#plan.points] or f.pos
+        if dist(previous,point)<1 then return false,"route_close" end
+        if not segment(previous,point,r,obj) then return false,"route_blocked" end
+        plan.points[#plan.points+1]=point;s.route=plan;r1rd_core.message("route_added")
+    elseif name=="route_clear" then
+        s.route=nil;if f.mode=="route" then stop(s) end
+    elseif name=="route_loop" then
+        local plan=route(s);if not plan then return false,"route_empty" end
+        local enabled=not plan.loop
+        if enabled and #plan.points<2 then return false,"route_two" end
+        if enabled and not segment(plan.points[#plan.points],plan.points[1],r,obj) then return false,"route_blocked" end
+        if f.mode=="route" and f.nav then
+            local points=f.nav.points
+            if enabled and (#points<2 or not segment(points[#points],points[1],r,obj)) then return false,"route_blocked" end
+            f.nav.loop=enabled
+        end
+        plan.loop=enabled
+    elseif name=="route_start" then
+        local plan=route(s);if not plan or #plan.points<1 then return false,"route_empty" end
+        if plan.loop and #plan.points<2 then return false,"route_two" end
+        local previous=f.pos
+        for _,point in ipairs(plan.points) do
+            if not segment(previous,point,r,obj) then return false,"route_blocked" end
+            previous=point
+        end
+        if plan.loop and not segment(previous,plan.points[1],r,obj) then return false,"route_blocked" end
+        f.nav={points=copy(plan.points),index=1,loop=plan.loop};f.mode="route";f.lock=nil
+    else return false,"no_drone" end
+    s.revision=(s.revision or 0)+1;return true
+end
+function step(s,obj,dt,speed)
+    local f=s.flight;local nav=f.nav
+    if not nav then stop(s);return copy(f.pos) end
+    if f.mode=="pickup" then
+        if dist(db.actor:position(),nav.actor)>2 then stop(s,"landing_moved");return copy(f.pos) end
+        if time_global()>=(nav.next_check or 0) then
+            nav.next_check=time_global()+500
+            if not safe_site(nav.site,r1rd_logic.items[s.section].radius,obj,r1rd_grip.object(s)) then stop(s,"landing_unsafe");return copy(f.pos) end
+        end
+    end
+    local point=nav.points[nav.index]
+    if not point then
+        if f.mode=="pickup" then
+            f.mode="pickup_descent";return copy(f.pos)
+        elseif nav.loop then nav.index=1;point=nav.points[1]
+        else stop(s,"route_done");return copy(f.pos) end
+    end
+    local target=approach(f.pos,point,r1rd_logic.approach_speed(dist(f.pos,point),speed,f.acceleration)*dt)
+    if dist(f.pos,point)<.3 then nav.index=nav.index+1 end
+    return target
+end
+function descent_safe(s,obj)
+    local nav=s.flight.nav
+    if not nav or dist(db.actor:position(),nav.actor)>2 then stop(s,"landing_moved");return false end
+    if time_global()>=(nav.next_check or 0) then
+        nav.next_check=time_global()+500
+        if not safe_site(nav.site,r1rd_logic.items[s.section].radius,obj,r1rd_grip.obstacle_ignore(s)) then stop(s,"landing_unsafe");return false end
+    end
+    return true
+end

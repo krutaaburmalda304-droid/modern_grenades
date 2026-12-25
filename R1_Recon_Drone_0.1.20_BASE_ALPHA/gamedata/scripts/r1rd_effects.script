@@ -1,0 +1,33 @@
+local rotor=nil
+local function clear_rotor()
+    if rotor then
+        if rotor.sound then rotor.sound:stop() end
+        local obj=r1rd_bind.object(rotor.uid)
+        if obj then
+            obj:remove_attachment("r1rd_rotors")
+            for _,b in ipairs(rotor.pose.bones) do if b[1]:find("^rotor_") then obj:set_bone_visible(b[1],true,false) end end
+        end
+        rotor=nil
+    end
+end
+function clear() clear_rotor() end
+function update(dt)
+    local s,obj=r1rd_core.active()
+    if not s then clear();return end
+    if rotor and rotor.uid~=s.uid then clear_rotor() end
+    if not rotor then
+        local def=r1rd_logic.items[s.section]
+        local a=obj:add_attachment("r1rd_rotors","r1\\recon_drone\\"..def.model)
+        a:set_bone_visible("root",false,true)
+        local pose=r1rd_pose.create(a,def.model)
+        for _,b in ipairs(pose.bones) do
+            if b[1]:find("^rotor_") then obj:set_bone_visible(b[1],false,false);a:set_bone_visible(b[1],true,false) end
+        end
+        rotor={uid=s.uid,pose=pose,phase=0,sound=sound_object("r1\\recon_drone\\motor")}
+        rotor.sound:play_at_pos(obj,obj:position(),0,sound_object.looped)
+    end
+    local props=r1rd_inventory.module(s,"props")
+    rotor.sound:set_position(obj:position());rotor.sound.volume=.3*(props and props.noise or 1)
+    rotor.sound.frequency=s.section=="r1rd_cargo" and .82 or 1
+    rotor.phase=(rotor.phase+dt*120)%(math.pi*2);r1rd_pose.update(rotor.pose,rotor.phase)
+end

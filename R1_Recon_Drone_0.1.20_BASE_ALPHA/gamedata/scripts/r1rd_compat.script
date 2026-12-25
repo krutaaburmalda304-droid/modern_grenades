@@ -1,0 +1,27 @@
+-- Base edition: flight is gated by engine APIs, not the image-processing backend.
+local last_detail,announced="",false
+local function fail(key,detail) last_detail=detail;return false,key end
+local function missing(object,names,prefix)
+    for _,name in ipairs(names) do if not object or not object[name] then return prefix..name end end
+end
+function detail() return last_detail end
+function reset() last_detail="";announced=false end
+function flight()
+    local why=missing(level,{"set_cam_custom_position_direction","remove_cam_custom_position_direction","add_attachment","get_attachment","remove_attachment"},"level.")
+    if not why and not ray_pick then why="ray_pick" end
+    if not why and db.actor then why=missing(db.actor,{"add_attachment","remove_attachment","force_set_position","force_set_rotation"},"game_object.") end
+    if why then return fail("compat_api",why) end
+    return true
+end
+function platform(obj)
+    local why=missing(obj,{"force_set_position","force_set_rotation","get_physics_shell","add_attachment","remove_attachment","set_bone_visible"},"platform.")
+    if why then return fail("compat_api",why) end
+    return true
+end
+function thermal() return fail("extended_only","Extended") end
+function startup()
+    if announced then return end;announced=true
+    local ok,why=flight()
+    r1rd_core.log("compat flight="..tostring(ok)..(ok and " edition=BASE" or " reason="..last_detail))
+    if not ok then r1rd_core.message(why) end
+end

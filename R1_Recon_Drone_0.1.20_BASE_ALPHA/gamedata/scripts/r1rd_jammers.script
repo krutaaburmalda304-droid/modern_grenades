@@ -1,0 +1,48 @@
+-- Positions are resolved from the actual ALife smart terrain objects, never guessed coordinates.
+local sites={
+    {name="esc_smart_terrain_3_16",level="l01_escape",radius=100},
+    {name="agr_smart_terrain_1_6",level="l03_agroprom",radius=120},
+    {name="gen_smart_terrain_military",level="l13_generators",radius=140},
+}
+local loaded,visuals=false,{}
+function update()
+    if not r1rd_core.option("world_jammers",false) then clear();return end
+    local saved=r1rd_state.all().jammers
+    if not loaded then
+        loaded=true
+        for _,site in ipairs(sites) do
+            if site.level==level.name() then
+                local se=SIMBOARD:get_smart_by_name(site.name)
+                if se then
+                    saved[site.name]={level=site.level,pos=r1rd_world.p(se.position),radius=site.radius}
+                    r1rd_core.log("jammer site resolved "..site.name)
+                else r1rd_core.log("jammer site not found, disabled: "..site.name) end
+            end
+        end
+    end
+    if not r1rd_core.option("world_jammers",false) then
+        for _,name in ipairs(visuals) do level.remove_attachment(name) end;visuals={};return
+    end
+    if #visuals==0 then
+        for id,site in pairs(saved) do
+            if site.level==level.name() then
+                local name="r1rd_jammer_"..id;local a=level.add_attachment(name,"r1\\recon_drone\\jammer")
+                local origin={x=site.pos.x,y=site.pos.y+2,z=site.pos.z}
+                local ground=r1rd_world.ground(origin)
+                a:set_position(r1rd_world.v(ground or site.pos));visuals[#visuals+1]=name
+            end
+        end
+    end
+end
+function interference(pos)
+    if not r1rd_core.option("world_jammers",false) then return 0 end
+    local value=0
+    for _,site in pairs(r1rd_state.all().jammers) do
+        if site.level==level.name() then
+            local dist=r1rd_logic.dist(pos,site.pos)
+            value=math.max(value,r1rd_logic.clamp((site.radius-dist)/(site.radius*.4),0,1))
+        end
+    end
+    return value
+end
+function clear() loaded=false;for _,name in ipairs(visuals) do level.remove_attachment(name) end;visuals={} end

@@ -1,0 +1,16 @@
+<w>
+<row x="0" y="0" width="560" height="30" stretch="1">
+<text font="letterica18" r="210" g="220" b="196"/>
+<texture_e>r1\recon_drone\button_e</texture_e>
+<texture_t>r1\recon_drone\button_t</texture_t>
+<texture_h>r1\recon_drone\button_h</texture_h>
+<texture_d>r1\recon_drone\button_d</texture_d>
+</row>
+<tab x="0" y="0" width="160" height="64" stretch="1">
+<text x="18" vert_align="c" font="letterica18" r="210" g="220" b="196"/>
+<texture_e>r1\recon_drone\button_e</texture_e>
+<texture_t>r1\recon_drone\button_t</texture_t>
+<texture_h>r1\recon_drone\button_h</texture_h>
+<texture_d>r1\recon_drone\button_d</texture_d>
+</tab>
+</w>

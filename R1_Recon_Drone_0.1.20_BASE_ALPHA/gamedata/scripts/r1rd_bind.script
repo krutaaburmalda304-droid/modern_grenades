@@ -1,0 +1,35 @@
+local live={}
+function bind(obj) obj:bind_object(item_binder(obj)) end
+function uid(obj)
+    local r=obj and live[obj:id()]
+    if r and r.object:name()==obj:name() then return r.uid end
+end
+function object(uid)
+    for _,b in pairs(live) do if b.uid==uid then return b.object end end
+end
+function each() return pairs(live) end
+class "item_binder" (object_binder)
+function item_binder:__init(obj) super(obj) end
+function item_binder:net_spawn(se)
+    if not object_binder.net_spawn(self,se) then return false end
+    self.uid=self.uid or r1rd_state.fresh_uid(self.object)
+    live[self.object:id()]=self
+    local state=r1rd_state.get(self.uid,self.object:section())
+    if state.flight and not self.object:parent() then
+        alife():set_switch_online(self.object:id(),true);alife():set_switch_offline(self.object:id(),false)
+    end
+    r1rd_state.supply(state,se)
+    return true
+end
+function item_binder:net_destroy()
+    r1rd_core.object_removed(self.uid,self.object)
+    if live[self.object:id()]==self then live[self.object:id()]=nil end
+    object_binder.net_destroy(self)
+end
+function item_binder:net_save_relevant() return true end
+function item_binder:save(p)
+    object_binder.save(self,p);p:w_stringZ(self.uid or "")
+end
+function item_binder:load(p)
+    object_binder.load(self,p);local id=p:r_stringZ();if id~="" then self.uid=id end
+end

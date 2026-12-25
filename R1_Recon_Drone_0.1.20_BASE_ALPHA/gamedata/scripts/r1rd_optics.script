@@ -1,0 +1,81 @@
+-- Base edition: normal game image and HUD-only reconnaissance, no render effects.
+local next_scan,tracked,contacts_list,scan_owner,sensor_text=0,{},{},nil,""
+function summary() return sensor_text end
+-- Public snapshot for the UI; no live NPC references are persisted.
+function contacts() return contacts_list end
+function project(p)
+    -- Same projection as xrCore build_projection_HAT / CameraManager::ApplyDevice.
+    -- device.aspect_ratio is the engine projection factor (height / width).
+    local d=device();local a=d.cam_pos;local r=d.cam_right;local u=d.cam_top;local f=d.cam_dir
+    local x,y,z=p.x-a.x,p.y-a.y,p.z-a.z
+    local depth=x*f.x+y*f.y+z*f.z;if depth<=.05 then return end
+    local cot=1/math.tan(math.rad(d.fov)*.5)
+    local sx=512+512*d.aspect_ratio*cot*(x*r.x+y*r.y+z*r.z)/depth
+    local sy=384-384*cot*(x*u.x+y*u.y+z*u.z)/depth
+    if sx<0 or sx>1024 or sy<0 or sy>768 then return end
+    return sx,sy
+end
+function contact_position(c)
+    local npc=level.object_by_id(c.id)
+    if not npc or npc:name()~=c.name or not npc:alive() or npc:get_visual_name()~=c.visual then return end
+    if c.head and c.head~=65535 then return npc:bone_position(c.head) end
+    local p=npc:position();return {x=p.x,y=p.y+1,z=p.z}
+end
+function off() end -- Base never owns a global postprocessing effect.
+function clear() tracked={};contacts_list={};scan_owner=nil;sensor_text="";next_scan=0 end
+function update(dt)
+    local s,obj=r1rd_core.active();local remote=r1rd_core.current_remote()
+    if s and s.flight then s.flight.thermal=0 end
+    if time_global()<next_scan then return end;next_scan=time_global()+200
+    if not s or not s.flight or s.flight.signal<.05 or not remote then
+        sensor_text="";contacts_list={};tracked={};scan_owner=nil;return
+    end
+    local f=s.flight;local camera=r1rd_inventory.module(s,"camera")
+    local fw=r1rd_inventory.module(s,"firmware")
+    local scan_range=r1rd_scan.range(level.rain_factor())
+    local range=camera and camera.range or 60
+    local candidates={};local origin=r1rd_core.camera_pos(s);local direction=r1rd_logic.direction(f.yaw,f.pitch)
+    local half=math.cos(math.rad(45)/f.zoom)
+    for id,r in pairs(r1rd_npc.targets()) do
+        local npc=level.object_by_id(id)
+        if npc and npc:name()==r.name and npc:alive() then
+            local p=npc:position();local target={x=p.x,y=p.y+1,z=p.z};local d=r1rd_logic.dist(origin,target)
+            if d<range and d>.1 then
+                local dot=((target.x-origin.x)*direction.x+(target.y-origin.y)*direction.y+(target.z-origin.z)*direction.z)/d
+                if dot>half then candidates[#candidates+1]={npc=npc,dist=d,target=target,id=id} end
+            end
+        end
+    end
+    table.sort(candidates,function(a,b) return a.dist<b.dist end)
+    local owner=remote and remote.uid
+    if owner~=scan_owner then tracked={};scan_owner=owner end
+    local seen={};local new_contacts={}
+    for i=1,math.min(16,#candidates) do
+        local c=candidates[i]
+        local head=c.npc:bone_id("bip01_head")
+        local head_pos=head~=65535 and c.npc:bone_position(head) or nil
+        local chest=c.npc:bone_id("bip01_spine2")
+        if chest~=65535 then c.target=c.npc:bone_position(chest) end
+        local visible=r1rd_world.visible(origin,c.target,obj,c.npc)
+        if not visible and head_pos then visible=r1rd_world.visible(origin,head_pos,obj,c.npc) end
+        if visible then
+            local screen_x,screen_y
+            if remote then screen_x,screen_y=project(head_pos or c.target) end
+            local in_frame=screen_x and screen_x>=12 and screen_x<=1012 and screen_y>=16 and screen_y<=752
+            if in_frame and c.dist<=scan_range and fw and fw.mode=="recon" and #new_contacts<8 then
+                local name,visual=c.npc:name(),c.npc:get_visual_name()
+                local t=tracked[c.id]
+                if not t or t.name~=name or t.visual~=visual then
+                    t={id=c.id,name=name,visual=visual,progress=0,last=time_global()}
+                    tracked[c.id]=t
+                end
+                r1rd_scan.advance(t,c.dist,level.rain_factor(),time_global())
+                t.head=head;t.distance=c.dist
+                t.faction=t.progress>=1 and c.npc:character_community() or nil
+                seen[c.id]=true;new_contacts[#new_contacts+1]=t
+            end
+        end
+    end
+    for id in pairs(tracked) do if not seen[id] then tracked[id]=nil end end
+    contacts_list=new_contacts;sensor_text=""
+end

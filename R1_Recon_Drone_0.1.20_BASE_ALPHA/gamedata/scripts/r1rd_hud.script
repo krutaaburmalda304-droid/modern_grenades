@@ -1,0 +1,180 @@
+-- Native flight instruments. Transparent authored linework; live telemetry at 5 Hz.
+local tr=r1rd_core.text
+local function sprite(parent,x,y,w,h,texture,color)
+    local p=CUIStatic();p:SetAutoDelete(true);parent:AttachChild(p)
+    p:SetWndPos(vector2():set(x,y));p:SetWndSize(vector2():set(w,h))
+    p:InitTexture("r1\\recon_drone\\"..texture);p:SetStretchTexture(true)
+    if color then p:SetTextureColor(color) end
+    return p
+end
+local function label(parent,x,y,w,h,large)
+    local pair={}
+    for i=1,2 do
+        local t=CUITextWnd();t:SetAutoDelete(true);parent:AttachChild(t)
+        t:SetWndPos(vector2():set(x+(i==1 and .7 or 0),y+(i==1 and 1 or 0)))
+        t:SetWndSize(vector2():set(w,h));t:SetFont(large and GetFontLetterica18Russian() or GetFontLetterica16Russian())
+        t:SetTextColor(i==1 and GetARGB(255,0,0,0) or GetARGB(255,250,251,255));t:SetTextComplexMode(true)
+        pair[i]=t
+    end
+    function pair:SetText(s) self[1]:SetText(s);self[2]:SetText(s) end
+    function pair:SetTextColor(c) self[2]:SetTextColor(c) end
+    function pair:SetWndPos(v) self[1]:SetWndPos(vector2():set(v.x+.7,v.y+1));self[2]:SetWndPos(v) end
+    function pair:Show(v) self[1]:Show(v);self[2]:Show(v) end
+    function pair:center() self[1]:SetTextAlignment(2);self[2]:SetTextAlignment(2) end
+    return pair
+end
+local function wrap(d) return (d+180)%360-180 end
+function create(parent)
+    local h={next_update=0,key_names={}}
+    h.root=CUIWindow();h.root:SetAutoDelete(true);parent:AttachChild(h.root)
+    h.root:SetWndPos(vector2():set(0,0));h.root:SetWndSize(vector2():set(1024,768));h.root:Enable(false)
+    local white=GetARGB(250,247,250,255);local amber=GetARGB(255,255,192,93)
+    sprite(h.root,0,0,1024,768,"hud_flight_frame")
+    -- DIK_keys is luabind userdata, not a Lua table.
+    for _,d in ipairs(r1rd_keys.definitions) do h.key_names[DIK_keys[d[2]]]=d[2]:sub(5) end
+    for i=1,12 do local n="F"..i;h.key_names[DIK_keys["DIK_"..n]]=n end
+    for i=65,90 do local n=string.char(i);h.key_names[DIK_keys["DIK_"..n]]=n end
+    for i=0,9 do local n=tostring(i);h.key_names[DIK_keys["DIK_"..n]]=n end
+    for _,n in ipairs({"SPACE","TAB","RETURN","ESCAPE","LSHIFT","RSHIFT","LCONTROL","RCONTROL","LMENU","RMENU","HOME","END","INSERT","DELETE","PRIOR","NEXT","BACK","MINUS","EQUALS","COMMA","PERIOD","SLASH","BACKSLASH","SEMICOLON","APOSTROPHE","GRAVE","LBRACKET","RBRACKET","NUMPADENTER","MULTIPLY","DIVIDE","DECIMAL"}) do
+        h.key_names[DIK_keys["DIK_"..n]]=n
+    end
+    for i=0,9 do local n="NUMPAD"..i;h.key_names[DIK_keys["DIK_"..n]]=n end
+    h.mode=label(h.root,77,29,248,26,true)
+    h.camera=label(h.root,77,58,260,25)
+    h.battery=label(h.root,846,27,150,27,true)
+    h.battery_bar=sprite(h.root,791,35,36,11,"ui_white",amber)
+    h.eta=label(h.root,788,57,200,24)
+    h.signal=label(h.root,834,82,163,24)
+    h.linkbars={}
+    for i=1,5 do h.linkbars[i]=sprite(h.root,788+(i-1)*6,102-i*3,3,i*3,"ui_white",white) end
+    h.heading=label(h.root,482,81,60,27,true);h.heading:center()
+    h.heading_ticks={}
+    for i=1,15 do h.heading_ticks[i]={mark=sprite(h.root,0,57,1,7,"ui_white",white),text=label(h.root,0,33,45,20)} end
+    h.speed=label(h.root,106,353,99,30,true)
+    h.speed_title=label(h.root,99,315,156,25);h.speed_title:SetText(tr("hud_speed_title"))
+    h.vertical=label(h.root,100,404,190,30)
+    h.altitude=label(h.root,846,353,99,30,true)
+    h.alt_title=label(h.root,831,315,165,25);h.alt_title:SetText(tr("hud_alt_title"))
+    h.alt_ticks={};h.speed_ticks={}
+    for i=1,9 do
+        h.alt_ticks[i]={text=label(h.root,956,0,60,23),mark=sprite(h.root,931,0,11,1,"ui_white",white)}
+        h.speed_ticks[i]={text=label(h.root,47,0,34,23),mark=sprite(h.root,82,0,11,1,"ui_white",white)}
+    end
+    h.pitch=label(h.root,916,507,105,26)
+    h.pitch_title=label(h.root,856,464,145,23);h.pitch_title:SetText(tr("hud_pitch_title"))
+    h.pitch_pointer=sprite(h.root,0,0,4,5,"ui_white",amber)
+    h.cargo=label(h.root,30,562,286,25)
+    h.grip=label(h.root,30,583,304,25)
+    h.loadbar=sprite(h.root,30,605,1,2,"ui_white",amber)
+    h.controls=label(h.root,791,662,211,67)
+    h.notice=label(h.root,356,550,400,62)
+    h.sensor=label(h.root,365,119,380,45)
+    h.route=label(h.root,582,691,202,28)
+    h.home=label(h.root,582,661,202,28)
+    h.home_pointer=sprite(h.root,505,623,14,19,"hud_pointer");h.home_pointer:EnableHeading(true)
+    h.lock=label(h.root,530,375,220,25)
+    -- Circular receiver: exact bearing relative to the drone camera yaw.
+    h.af=CUIWindow();h.af:SetAutoDelete(true);h.root:AttachChild(h.af)
+    h.af:SetWndPos(vector2():set(332,560));h.af:SetWndSize(vector2():set(154,164));h.af:Enable(false)
+    local cyan=GetARGB(255,100,240,210)
+    sprite(h.af,0,0,154,164,"ui_white",GetARGB(160,8,20,25))
+    sprite(h.af,0,0,154,1,"ui_white",GetARGB(180,100,240,210))
+    h.af_title=label(h.af,4,8,146,22);h.af_title:center();h.af_title:SetText(tr("artifact_receiver_title"));h.af_title:SetTextColor(cyan)
+    h.af_ring=sprite(h.af,0,0,1,1,"artifact_ring",GetARGB(160,100,240,210))
+    h.af_dot=sprite(h.af,0,0,1,1,"artifact_dot",amber)
+    h.af_distance=label(h.af,27,68,100,27,true);h.af_distance:center()
+    h.af_count=label(h.af,4,137,146,22);h.af_count:center()
+    h.af_marks={};h.af:Show(false);h.af_dot:Show(false)
+    function h:artifact_update(s)
+        local active=s.flight and r1rd_artifacts.enabled(s) and s.flight.signal>.05
+        self.af:Show(active and true or false)
+        local list=active and r1rd_artifacts.targets(s) or {}
+        local nearest=list[1]
+        -- Compensate for the stretched 1024x768 UI coordinates on wide screens.
+        local scale=device().aspect_ratio*1024/768
+        local radius=47;local cx,cy=77,82
+        self.af_ring:SetWndPos(vector2():set(cx-radius*scale,cy-radius))
+        self.af_ring:SetWndSize(vector2():set(2*radius*scale,2*radius))
+        self.af_dot:Show(nearest~=nil)
+        self.af_distance:SetText(nearest and string.format(tr("artifact_distance"),nearest.distance) or "--")
+        self.af_count:SetText(nearest and string.format(tr("artifact_count_short"),#list) or tr("artifact_search_short"))
+        if nearest then
+            local angle=r1rd_logic.angles(s.flight.pos,nearest.position)-s.flight.yaw
+            local rx=(radius-2)*scale;local ry=radius-2
+            self.af_dot:SetWndPos(vector2():set(cx-rx*math.sin(angle)-5*scale,cy-ry*math.cos(angle)-5))
+            self.af_dot:SetWndSize(vector2():set(10*scale,10))
+            local alpha=math.floor(45+210*(.5+.5*math.cos(time_global()*2*math.pi/1200)))
+            self.af_dot:SetTextureColor(GetARGB(alpha,255,204,90))
+        end
+        local n=0
+        for _,c in ipairs(list) do
+            local x,y=r1rd_optics.project(c.position)
+            if x and x>=35 and x<=989 and y>=175 and y<=535 then
+                n=n+1
+                local mark=self.af_marks[n]
+                if not mark then mark=label(self.root,0,0,100,24);mark:center();self.af_marks[n]=mark end
+                mark:Show(true);mark:SetWndPos(vector2():set(x-50,y-12))
+                mark:SetText("[+] "..string.format(tr("artifact_distance"),c.distance));mark:SetTextColor(c==nearest and amber or cyan)
+            end
+        end
+        for i=n+1,#self.af_marks do self.af_marks[i]:Show(false) end
+    end
+
+    function h:show(on) self.root:Show(on);if not on then self.next_update=0 end end
+    function h:key(name) return self.key_names[r1rd_keys.key(name)] or "?" end
+    function h:update(s,notice)
+        if time_global()<self.next_update then return end;self.next_update=time_global()+200
+        local f=s.flight;local _,b=r1rd_inventory.module(s,"battery")
+        local charge=b and r1rd_logic.clamp(b.wh/b.capacity,0,1) or 0
+        local seconds=b and r1rd_logic.flight_seconds(b.wh,f.watts or 1) or 0
+        self.battery:SetText(string.format("%3.0f%%",charge*100))
+        self.eta:SetText(string.format(tr("hud_eta"),math.floor(seconds/60),math.floor(seconds%60)))
+        local c=charge<.15 and GetARGB(255,235,104,80) or charge<.3 and amber or white
+        self.battery_bar:SetWndSize(vector2():set(math.max(.1,36*charge),11));self.battery_bar:SetTextureColor(c);self.battery:SetTextColor(c)
+        self.signal:SetText(string.format(tr("hud_link"),f.signal*100))
+        for i=1,5 do self.linkbars[i]:SetTextureColor(f.signal>=(i-1)/5+.01 and white or GetARGB(100,75,85,80)) end
+        self.mode:SetText("R1 / "..tr(f.mode))
+        local modes={"hud_camera","hud_white","hud_black","hud_color"}
+        self.camera:SetText(tr(modes[(f.thermal or 0)+1] or "hud_camera")..string.format("  %.1fx",f.zoom))
+        local heading=math.deg(f.yaw)%360;self.heading:SetText(string.format("%03d",math.floor(heading)))
+        local base=math.floor(heading/5)*5
+        for i,t in ipairs(self.heading_ticks) do
+            local value=base+(i-8)*5;local x=512+wrap(value-heading)*4.5;local visible=x>=363 and x<=661
+            t.mark:Show(visible);t.text:Show(visible and value%10==0)
+            if visible then
+                t.mark:SetWndPos(vector2():set(x,57));t.mark:SetWndSize(vector2():set(1,value%10==0 and 10 or 5))
+                if value%10==0 then t.text:SetText(string.format("%03d",value%360));t.text:SetWndPos(vector2():set(x-10,33)) end
+            end
+        end
+        local v=f.velocity or {x=0,y=0,z=0};local speed=math.sqrt(v.x*v.x+v.z*v.z)*3.6;local alt=f.pos.y-f.home.y
+        self.speed:SetText(string.format("%.1f",speed));self.vertical:SetText(string.format(tr("hud_vertical"),v.y));self.altitude:SetText(string.format("%+.1f",alt))
+        for i,t in ipairs(self.alt_ticks) do
+            local n=math.floor(alt/2.5)*2.5+(i-5)*2.5;local y=365-(n-alt)*8;local major=n%5==0;local visible=y>275 and y<455
+            t.text:SetText(major and string.format("%.0f",n) or "");t.text:SetWndPos(vector2():set(956,y-10));t.text:Show(visible)
+            t.mark:SetWndPos(vector2():set(major and 931 or 936,y));t.mark:SetWndSize(vector2():set(major and 11 or 6,1));t.mark:Show(visible)
+        end
+        for i,t in ipairs(self.speed_ticks) do
+            local n=math.floor(speed/2.5)*2.5+(i-5)*2.5;local y=365-(n-speed)*8;local major=n%5==0;local visible=n>=0 and y>275 and y<455
+            t.text:SetText(major and string.format("%.0f",n) or "");t.text:SetWndPos(vector2():set(47,y-10));t.text:Show(visible)
+            t.mark:SetWndPos(vector2():set(82,y));t.mark:SetWndSize(vector2():set(major and 11 or 6,1));t.mark:Show(visible)
+        end
+        self.pitch:SetText(string.format("%+.0f",math.deg(f.pitch)))
+        self.pitch_pointer:SetWndPos(vector2():set(902-26*math.cos(f.pitch),517-35*math.sin(f.pitch)))
+        local held=r1rd_grip.object(s)
+        local grip=held and game.translate_string(system_ini():r_string(held:section(),"inv_name")) or tr("empty")
+        self.cargo:SetText(string.format(tr("hud_cargo"),f.cargo or 0,f.payload or 0));self.grip:SetText(tr("grip_slot")..": "..grip)
+        local load=r1rd_logic.clamp((f.cargo or 0)/math.max(.01,f.payload or 0),0,1)
+        self.loadbar:SetWndSize(vector2():set(math.max(.1,225*load),2))
+        self.controls:SetText(string.format(tr("hud_keys"),self:key("lock"),self:key("menu"),self:key("pickup"),self:key("exit")))
+        local alert=""
+        self.notice:SetText(alert);self.notice:SetTextColor(amber);self.sensor:SetText(r1rd_optics.summary());self:artifact_update(s)
+        self.route:SetText(f.nav and string.format(tr("hud_route"),f.nav.index or 0,#f.nav.points) or "")
+        self.home:SetText(string.format(tr("hud_home"),r1rd_logic.dist(f.pos,f.home)))
+        local bearing=r1rd_logic.angles(f.pos,f.home)-f.yaw
+        -- Engine yaw increases left; positive UI heading rotates counterclockwise.
+        self.home_pointer:SetWndPos(vector2():set(505-37*math.sin(bearing),669-49*math.cos(bearing)));self.home_pointer:SetHeading(bearing)
+        self.lock:SetText(f.lock and tr("hud_locked") or "");self.lock:SetTextColor(amber)
+    end
+    return h
+end
+
