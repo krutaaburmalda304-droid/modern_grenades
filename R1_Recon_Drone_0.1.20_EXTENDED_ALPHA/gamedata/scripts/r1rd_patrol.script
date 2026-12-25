@@ -1,0 +1,52 @@
+local function approach(a,b,d)
+    local length=r1rd_logic.dist(a,b)
+    return r1rd_logic.lerp(a,b,length>0 and math.min(1,d/length) or 1)
+end
+local function clear(s,obj,a,b,load)
+    local _,blocked=r1rd_world.sweep(a,b,r1rd_logic.items[s.section].radius+.15,obj,r1rd_grip.obstacle_ignore(s))
+    if blocked then return false end
+    if load then local _,held=r1rd_grip.constrain(s,obj,b);if held then return false end end
+    return true
+end
+function step(s,obj,dt,speed)
+    local f=s.flight;local c=f.center;local now=time_global()
+    if not f.orbit then
+        local dx,dz=f.pos.x-c.x,f.pos.z-c.z
+        f.orbit=math.atan2(dx,dz)
+    end
+    local aim={x=c.x+math.sin(f.orbit)*12,y=c.y,z=c.z+math.cos(f.orbit)*12}
+    -- Advance only when the aircraft reaches its current arc point.
+    if r1rd_logic.dist(f.pos,aim)<.6 then
+        f.orbit=f.orbit+.12;f.patrol=nil
+        aim={x=c.x+math.sin(f.orbit)*12,y=c.y,z=c.z+math.cos(f.orbit)*12}
+    end
+    local plan=f.patrol
+    if plan and now-plan.checked>=500 then
+        if clear(s,obj,f.pos,plan.target,true) then plan.checked=now
+        else plan=nil;f.patrol=nil end
+    end
+    if not plan or now<plan.checked or r1rd_logic.dist(f.pos,plan.target)<.35 then
+        local waypoint
+        if clear(s,obj,f.pos,aim,true) then waypoint=aim
+        else
+            local dx,dz=aim.x-f.pos.x,aim.z-f.pos.z;local length=math.sqrt(dx*dx+dz*dz)
+            if length>.01 then
+                -- Bounded local detours on both sides of a trunk. Every segment
+                -- is checked; this does not treat visible foliage as collision.
+                for _,width in ipairs({2.5,5,8}) do
+                    for _,side in ipairs({1,-1}) do
+                        local p={x=(f.pos.x+aim.x)*.5-dz/length*width*side,y=aim.y,z=(f.pos.z+aim.z)*.5+dx/length*width*side}
+                        if clear(s,obj,f.pos,p,true) and clear(s,obj,p,aim,false) then waypoint=p;break end
+                    end
+                    if waypoint then break end
+                end
+            end
+        end
+        if not waypoint then
+            f.mode="hover";f.patrol=nil;r1rd_core.message("route_blocked")
+            return r1rd_logic.copy(f.pos)
+        end
+        plan={target=waypoint,checked=now};f.patrol=plan
+    end
+    return approach(f.pos,plan.target,math.min(speed,2.2)*dt)
+end

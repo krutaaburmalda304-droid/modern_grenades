@@ -1,0 +1,34 @@
+definitions={
+    {"menu","DIK_F8"},
+    {"lock","DIK_Z"},
+    {"exit","DIK_X"},
+    {"thermal","DIK_C"},
+    {"return","DIK_H"},
+    {"follow","DIK_J"},
+    {"patrol","DIK_P"},
+    {"up","DIK_R"},
+    {"down","DIK_F"},
+    {"forward","DIK_W"},
+    {"back","DIK_S"},
+    {"left","DIK_A"},
+    {"right","DIK_D"},
+    {"yaw_left","DIK_Q"},
+    {"yaw_right","DIK_E"},
+    {"pitch_up","DIK_UP"},
+    {"pitch_down","DIK_DOWN"},
+    {"zoom_in","DIK_ADD"},
+    {"zoom_out","DIK_SUBTRACT"},
+    {"pickup","DIK_B"},
+    {"route_add","DIK_V"},
+    {"route_start","DIK_N"},
+    {"grip","DIK_G"},
+    {"hover","DIK_T"},
+    {"manual","DIK_M"}
+}
+local binds={}
+function reload()
+ for _,d in ipairs(definitions) do local v=ui_mcm and ui_mcm.get("r1rd/key_"..d[1]);binds[d[1]]=type(v)=="number" and v or DIK_keys[d[2]] end
+end
+function key(name) if not binds[name] then reload() end;return binds[name] end
+function match(name,k) return key(name)==k end
+function held(name,t) return t[key(name)]==true end

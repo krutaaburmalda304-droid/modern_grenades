@@ -1,0 +1,584 @@
+<?xml version='1.0' encoding='windows-1251'?>
+<string_table>
+  <string id="st_r1rd_ui_title">
+    <text>R1 / СИСТЕМА ДРОНОВ</text>
+  </string>
+  <string id="st_r1rd_ui_close">
+    <text>Закрыть</text>
+  </string>
+  <string id="st_r1rd_ui_back">
+    <text>Назад</text>
+  </string>
+  <string id="st_r1rd_ui_next">
+    <text>Следующая страница</text>
+  </string>
+  <string id="st_r1rd_ui_previous">
+    <text>Предыдущая страница</text>
+  </string>
+  <string id="st_r1rd_ui_launch">
+    <text>Запустить / подключить камеру</text>
+  </string>
+  <string id="st_r1rd_ui_service">
+    <text>Обслуживание и модули</text>
+  </string>
+  <string id="st_r1rd_ui_select">
+    <text>Выбрать платформу</text>
+  </string>
+  <string id="st_r1rd_ui_install">
+    <text>Установить: </text>
+  </string>
+  <string id="st_r1rd_ui_remove">
+    <text>Снять: </text>
+  </string>
+  <string id="st_r1rd_ui_cargo">
+    <text>Открыть грузовой отсек</text>
+  </string>
+  <string id="st_r1rd_ui_station">
+    <text>Солнечная станция</text>
+  </string>
+  <string id="st_r1rd_ui_deploy">
+    <text>Развернуть станцию</text>
+  </string>
+  <string id="st_r1rd_ui_pack">
+    <text>Сложить станцию</text>
+  </string>
+  <string id="st_r1rd_ui_insert">
+    <text>На зарядку: </text>
+  </string>
+  <string id="st_r1rd_ui_extract">
+    <text>Извлечь: </text>
+  </string>
+  <string id="st_r1rd_ui_glasses">
+    <text>Включить / выключить очки</text>
+  </string>
+  <string id="st_r1rd_ui_land_first">
+    <text>Сначала посадите дрон.</text>
+  </string>
+  <string id="st_r1rd_ui_no_module">
+    <text>Предмет не подходит к этому разъёму.</text>
+  </string>
+  <string id="st_r1rd_ui_unavailable">
+    <text>Предмет недоступен.</text>
+  </string>
+  <string id="st_r1rd_ui_wait">
+    <text>Хранилище загружается. Повторите через секунду.</text>
+  </string>
+  <string id="st_r1rd_ui_nearby">
+    <text>Подойдите ближе (до 3 м).</text>
+  </string>
+  <string id="st_r1rd_ui_battery_required">
+    <text>Нужна отдельная АКБ.</text>
+  </string>
+  <string id="st_r1rd_ui_station_full">
+    <text>Оба зарядных места заняты.</text>
+  </string>
+  <string id="st_r1rd_ui_no_platform">
+    <text>Выберите платформу в меню пульта.</text>
+  </string>
+  <string id="st_r1rd_ui_no_battery">
+    <text>Установите заряженную АКБ.</text>
+  </string>
+  <string id="st_r1rd_ui_no_camera">
+    <text>Установите камеру и винты.</text>
+  </string>
+  <string id="st_r1rd_ui_overweight">
+    <text>Превышена грузоподъёмность. Разгрузите отсек.</text>
+  </string>
+  <string id="st_r1rd_ui_blocked">
+    <text>Препятствие. Манёвр остановлен.</text>
+  </string>
+  <string id="st_r1rd_ui_no_sky">
+    <text>Нет прямого доступа к небу: станция заряжаться не будет.</text>
+  </string>
+  <string id="st_r1rd_ui_returning">
+    <text>Резерв АКБ: возвращаюсь к месту запуска.</text>
+  </string>
+  <string id="st_r1rd_ui_lost">
+    <text>Связь потеряна. Дрон возвращается.</text>
+  </string>
+  <string id="st_r1rd_ui_landed">
+    <text>Дрон приземлился.</text>
+  </string>
+  <string id="st_r1rd_ui_locked">
+    <text>Камера удерживает точку поверхности.</text>
+  </string>
+  <string id="st_r1rd_ui_unlocked">
+    <text>Удержание точки снято.</text>
+  </string>
+  <string id="st_r1rd_ui_no_point">
+    <text>В центре кадра нет поверхности в пределах 300 м.</text>
+  </string>
+  <string id="st_r1rd_ui_tactical_required">
+    <text>Нужна тактическая прошивка.</text>
+  </string>
+  <string id="st_r1rd_ui_cargo_required">
+    <text>Нужна транспортная или тактическая прошивка.</text>
+  </string>
+  <string id="st_r1rd_ui_controller_required">
+    <text>Нужен пульт управления в рюкзаке.</text>
+  </string>
+  <string id="st_r1rd_ui_same_level">
+    <text>Дрон остался на другой локации.</text>
+  </string>
+  <string id="st_r1rd_ui_firmware">
+    <text>Прошивка</text>
+  </string>
+  <string id="st_r1rd_ui_battery">
+    <text>АКБ</text>
+  </string>
+  <string id="st_r1rd_ui_camera">
+    <text>Камера</text>
+  </string>
+  <string id="st_r1rd_ui_thermal">
+    <text>Тепловизор</text>
+  </string>
+  <string id="st_r1rd_ui_props">
+    <text>Винты</text>
+  </string>
+  <string id="st_r1rd_ui_link">
+    <text>Оптоволокно</text>
+  </string>
+  <string id="st_r1rd_ui_empty">
+    <text>не установлен</text>
+  </string>
+  <string id="st_r1rd_ui_recon">
+    <text>Разведка</text>
+  </string>
+  <string id="st_r1rd_ui_transport">
+    <text>Транспорт</text>
+  </string>
+  <string id="st_r1rd_ui_manual">
+    <text>Ручной</text>
+  </string>
+  <string id="st_r1rd_ui_return">
+    <text>Возврат</text>
+  </string>
+  <string id="st_r1rd_ui_land">
+    <text>Посадка</text>
+  </string>
+  <string id="st_r1rd_ui_follow">
+    <text>Следование</text>
+  </string>
+  <string id="st_r1rd_ui_patrol">
+    <text>Патруль</text>
+  </string>
+  <string id="st_r1rd_ui_hover">
+    <text>Удержание</text>
+  </string>
+  <string id="st_r1rd_ui_flight_hud">
+    <text>АКБ %d%% / ~%02d:%02d   СВЯЗЬ %d%%   %s\nДО БАЗЫ %.0f м   ГРУЗ %.1f / %.1f кг   ЗУМ %.1fx\n%s</text>
+  </string>
+  <string id="st_r1rd_ui_station_info">
+    <text>Солнце: %.0f%% / мощность до 100 Вт / мест %d из 2</text>
+  </string>
+  <string id="st_r1rd_ui_status">
+    <text>Прочность %d%% / груз %.1f кг</text>
+  </string>
+  <string id="st_r1rd_ui_destroyed">
+    <text>Дрон повреждён: замените платформу или отремонтируйте в меню.</text>
+  </string>
+  <string id="st_r1rd_ui_repair">
+    <text>Ремонт платформы — 2500 RU</text>
+  </string>
+  <string id="st_r1rd_ui_no_money">
+    <text>Недостаточно денег.</text>
+  </string>
+  <string id="st_r1rd_ui_help">
+    <text>F8 меню · V точка маршрута · N маршрут · B сесть ко мне · G хват · X выход</text>
+  </string>
+  <string id="st_r1rd_ui_no_drone">
+    <text>Нет активного дрона.</text>
+  </string>
+  <string id="st_r1rd_ui_own_drone">
+    <text>СВОЙ ДРОН</text>
+  </string>
+  <string id="st_r1rd_ui_stale">
+    <text>последний контакт</text>
+  </string>
+  <string id="st_r1rd_ui_fiber_empty">
+    <text>Оптоволокно закончилось. Возврат.</text>
+  </string>
+  <string id="st_r1rd_ui_key_conflict">
+    <text>Есть совпадающие клавиши управления. Проверьте MCM.</text>
+  </string>
+  <string id="st_r1rd_ui_capability">
+    <text>Для полёта нужны DX11 и актуальные Modded Exes.</text>
+  </string>
+  <string id="st_r1rd_ui_kit">
+    <text>Набор для проверки добавлен в рюкзак.</text>
+  </string>
+  <string id="st_r1rd_ui_pickup">
+    <text>Подход к игроку</text>
+  </string>
+  <string id="st_r1rd_ui_pickup_descent">
+    <text>Посадка у игрока</text>
+  </string>
+  <string id="st_r1rd_ui_route">
+    <text>Маршрут</text>
+  </string>
+  <string id="st_r1rd_ui_routes">
+    <text>Маршрут и круговой патруль...</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_pickup">
+    <text>Сесть рядом со мной (проверка площадки)</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_grip">
+    <text>Хват: взять / отпустить предмет на земле</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_follow">
+    <text>Следовать за мной / зависнуть</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_return">
+    <text>Вернуться к месту взлёта</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_land">
+    <text>Снижаться и сесть под собой</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_manual">
+    <text>Перейти на ручное управление</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_hover">
+    <text>Затормозить и зависнуть</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_patrol">
+    <text>Круговой патруль / зависнуть</text>
+  </string>
+  <string id="st_r1rd_ui_route_add">
+    <text>Добавить точку под прицелом камеры</text>
+  </string>
+  <string id="st_r1rd_ui_route_start">
+    <text>Начать полёт по точкам</text>
+  </string>
+  <string id="st_r1rd_ui_route_loop">
+    <text>Переключить повтор маршрута</text>
+  </string>
+  <string id="st_r1rd_ui_route_clear">
+    <text>Очистить маршрут</text>
+  </string>
+  <string id="st_r1rd_ui_route_info">
+    <text>Точек: %d / 16, повтор: %s\nВысота точек: текущая, не ниже 4 м над выбранной поверхностью.</text>
+  </string>
+  <string id="st_r1rd_ui_loop_on">
+    <text>да</text>
+  </string>
+  <string id="st_r1rd_ui_loop_off">
+    <text>нет</text>
+  </string>
+  <string id="st_r1rd_ui_route_added">
+    <text>Точка маршрута добавлена.</text>
+  </string>
+  <string id="st_r1rd_ui_route_empty">
+    <text>Сначала добавьте точку под прицелом: V или меню маршрута.</text>
+  </string>
+  <string id="st_r1rd_ui_route_two">
+    <text>Для повторения нужны хотя бы две точки.</text>
+  </string>
+  <string id="st_r1rd_ui_route_full">
+    <text>Достигнут предел: 16 точек.</text>
+  </string>
+  <string id="st_r1rd_ui_route_close">
+    <text>Точка слишком близко к предыдущей.</text>
+  </string>
+  <string id="st_r1rd_ui_route_blocked">
+    <text>Путь перекрыт. Автополёт остановлен; выберите другой маршрут.</text>
+  </string>
+  <string id="st_r1rd_ui_route_done">
+    <text>Маршрут завершён. Дрон завис.</text>
+  </string>
+  <string id="st_r1rd_ui_no_landing_site">
+    <text>Нет проверенной площадки и свободного подхода рядом с вами. Подведите дрон ближе.</text>
+  </string>
+  <string id="st_r1rd_ui_landing_moved">
+    <text>Вы переместились. Посадка отменена; повторите команду.</text>
+  </string>
+  <string id="st_r1rd_ui_landing_unsafe">
+    <text>Площадка занята или небезопасна. Посадка остановлена.</text>
+  </string>
+  <string id="st_r1rd_ui_grip_target">
+    <text>Наведитесь на свободный предмет на земле не дальше 2,5 м от дрона.</text>
+  </string>
+  <string id="st_r1rd_ui_grip_size">
+    <text>Предмет слишком большой для хвата.</text>
+  </string>
+  <string id="st_r1rd_ui_grip_slot">
+    <text>ХВАТ</text>
+  </string>
+  <string id="ui_mcm_r1rd">
+    <text>R1 / Дроны</text>
+  </string>
+  <string id="ui_mcm_menu_r1rd">
+    <text>R1 / Дроны</text>
+  </string>
+  <string id="st_r1rd_ui_installing">
+    <text>Перенос детали ещё не завершён.</text>
+  </string>
+  <string id="st_r1rd_ui_transfer_failed">
+    <text>Перенос не завершён. Предметы сохранены; проверьте отсек.</text>
+  </string>
+  <string id="st_r1rd_ui_nested_container">
+    <text>Дроны и станции нельзя вкладывать друг в друга. Предмет возвращён в рюкзак.</text>
+  </string>
+  <string id="st_r1rd_ui_load_status">
+    <text>Прочность %d%% / общий вес %.2f кг\nЗагрузка %.2f / %.2f кг (%.0f%%), груз %.2f кг</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_menu">
+    <text>Меню пульта</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_lock">
+    <text>Удержание точки</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_exit">
+    <text>Покинуть камеру</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_thermal">
+    <text>Режим тепловизора</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_return">
+    <text>Вернуться к месту старта</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_follow">
+    <text>Следовать за игроком</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_patrol">
+    <text>Автопатруль</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_up">
+    <text>Набрать высоту</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_down">
+    <text>Снизиться</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_forward">
+    <text>Вперёд</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_back">
+    <text>Назад</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_left">
+    <text>Влево</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_right">
+    <text>Вправо</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_yaw_left">
+    <text>Повернуть влево</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_yaw_right">
+    <text>Повернуть вправо</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_pitch_up">
+    <text>Камера вверх</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_pitch_down">
+    <text>Камера вниз</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_zoom_in">
+    <text>Приблизить</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_zoom_out">
+    <text>Отдалить</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_pickup">
+    <text>Посадить рядом с игроком</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_route_add">
+    <text>Добавить точку маршрута под прицелом</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_route_start">
+    <text>Лететь по маршруту</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_grip">
+    <text>Взять / отпустить предмет хватом</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_hover">
+    <text>Затормозить и зависнуть</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_manual">
+    <text>Ручное управление</text>
+  </string>
+  <string id="ui_mcm_r1rd_jammers">
+    <text>Военные глушилки</text>
+  </string>
+  <string id="ui_mcm_r1rd_npc_fire">
+    <text>NPC могут обстреливать дрон</text>
+  </string>
+  <string id="ui_mcm_r1rd_test_kit">
+    <text>Выдать тестовый комплект</text>
+  </string>
+  <string id="ui_mcm_r1rd_range">
+    <text>Множитель дальности</text>
+  </string>
+  <string id="ui_mcm_r1rd_notes">
+    <text>Клавиши полёта действуют во время управления камерой дрона.</text>
+  </string>
+  <string id="st_r1rd_light">
+    <text>Разведчик «Луч»</text>
+  </string>
+  <string id="st_r1rd_light_descr">
+    <text>Платформа с базовой камерой и стандартными винтами. Прошивка, пульт и АКБ приобретаются отдельно. Настройка через меню пульта.</text>
+  </string>
+  <string id="st_r1rd_advanced">
+    <text>Разведчик «Сокол»</text>
+  </string>
+  <string id="st_r1rd_advanced_descr">
+    <text>Платформа с базовой камерой и стандартными винтами. Прошивка, пульт и АКБ приобретаются отдельно. Настройка через меню пульта.</text>
+  </string>
+  <string id="st_r1rd_cargo">
+    <text>Грузовой «Шмель»</text>
+  </string>
+  <string id="st_r1rd_cargo_descr">
+    <text>Платформа с базовой камерой и стандартными винтами. Прошивка, пульт и АКБ приобретаются отдельно. Настройка через меню пульта.</text>
+  </string>
+  <string id="st_r1rd_controller">
+    <text>Пульт управления дроном</text>
+  </string>
+  <string id="st_r1rd_controller_descr">
+    <text>Многоразовый пульт. Поместите в быстрый слот F1–F4. Использование открывает меню; повторное использование во время полёта подключает камеру.</text>
+  </string>
+  <string id="st_r1rd_battery">
+    <text>АКБ 80 Вт·ч</text>
+  </string>
+  <string id="st_r1rd_battery_descr">
+    <text>Сменная АКБ 80 Вт-ч. Заряжается в солнечной станции.</text>
+  </string>
+  <string id="st_r1rd_battery_large">
+    <text>АКБ 160 Вт·ч</text>
+  </string>
+  <string id="st_r1rd_battery_large_descr">
+    <text>Сменная АКБ 160 Вт-ч. Большая ёмкость и масса.</text>
+  </string>
+  <string id="st_r1rd_camera">
+    <text>Камера 2x</text>
+  </string>
+  <string id="st_r1rd_camera_descr">
+    <text>Зум до 2x, пониженное разрешение. Обнаружение NPC до 90 м.</text>
+  </string>
+  <string id="st_r1rd_camera_military">
+    <text>Военная камера 8x</text>
+  </string>
+  <string id="st_r1rd_camera_military_descr">
+    <text>Зум до 8x, полное разрешение. Обнаружение NPC до 200 м.</text>
+  </string>
+  <string id="st_r1rd_thermal">
+    <text>Тепловизор Т-65</text>
+  </string>
+  <string id="st_r1rd_thermal_descr">
+    <text>Отдельный тепловизор: 65 м, белая и чёрная палитры, расход 12 Вт.</text>
+  </string>
+  <string id="st_r1rd_thermal_military">
+    <text>Тепловизор Т-160</text>
+  </string>
+  <string id="st_r1rd_thermal_military_descr">
+    <text>Отдельный тепловизор: 160 м, белая, чёрная и цветная палитры, 18 Вт.</text>
+  </string>
+  <string id="st_r1rd_props">
+    <text>Стандартные винты</text>
+  </string>
+  <string id="st_r1rd_props_descr">
+    <text>Базовая грузоподъёмность, шум и расход энергии.</text>
+  </string>
+  <string id="st_r1rd_props_lift">
+    <text>Тяговые винты</text>
+  </string>
+  <string id="st_r1rd_props_lift_descr">
+    <text>Грузоподъёмность +40%, расход +20%. Более шумные.</text>
+  </string>
+  <string id="st_r1rd_props_quiet">
+    <text>Малошумные винты</text>
+  </string>
+  <string id="st_r1rd_props_quiet_descr">
+    <text>Расход -6%, грузоподъёмность -10%. Меньше заметность по звуку.</text>
+  </string>
+  <string id="st_r1rd_fw_recon">
+    <text>Прошивка «Разведка»</text>
+  </string>
+  <string id="st_r1rd_fw_recon_descr">
+    <text>Определяет фракции NPC, видимых камерой дрона.</text>
+  </string>
+  <string id="st_r1rd_fw_cargo">
+    <text>Прошивка «Транспорт»</text>
+  </string>
+  <string id="st_r1rd_fw_cargo_descr">
+    <text>Разрешает следование за оператором и перевозку груза.</text>
+  </string>
+  <string id="st_r1rd_fw_tactical">
+    <text>Тактическая прошивка с очками</text>
+  </string>
+  <string id="st_r1rd_fw_tactical_descr">
+    <text>Следование, круговой патруль и передача силуэтов врагов в очки. Комплект очков выдаётся при первом монтаже.</text>
+  </string>
+  <string id="st_r1rd_glasses">
+    <text>Тактические очки</text>
+  </string>
+  <string id="st_r1rd_glasses_descr">
+    <text>Включаются через меню пульта, без слота снаряжения. Нужны тактическая прошивка и связь с дроном.</text>
+  </string>
+  <string id="st_r1rd_station">
+    <text>Солнечная зарядная станция</text>
+  </string>
+  <string id="st_r1rd_station_descr">
+    <text>Складная панель и зарядный бокс на две АКБ. Разверните под открытым небом. Зарядка учитывает игровое время и продолжается на других локациях; ночью энергии нет. Облачность офлайн учитывается усреднённо.</text>
+  </string>
+<string id="ui_mcm_r1rd_compact_hud"><text>Компактный HUD дрона</text></string>
+<string id="ui_mcm_r1rd_compact_hud_desc"><text>Приборы по краям экрана. Выключите для прежней текстовой панели. Применяется сразу.</text></string>
+<string id="st_r1rd_ui_hud_drone"><text>ДРОН</text></string>
+<string id="st_r1rd_ui_hud_camera"><text>ОПТИКА</text></string>
+<string id="st_r1rd_ui_hud_white"><text>ТЕПЛО / БЕЛЫЙ</text></string>
+<string id="st_r1rd_ui_hud_black"><text>ТЕПЛО / ЧЁРНЫЙ</text></string>
+<string id="st_r1rd_ui_hud_color"><text>ТЕПЛО / ЦВЕТ</text></string>
+<string id="st_r1rd_ui_hud_battery"><text>АКБ %3.0f%%   ~%02d:%02d</text></string>
+<string id="st_r1rd_ui_hud_signal"><text>СВЯЗЬ %.0f%%   БАЗА %.0f м</text></string>
+<string id="st_r1rd_ui_hud_heading"><text>КУРС %03d   НАКЛОН %+.0f</text></string>
+<string id="st_r1rd_ui_hud_speed"><text>СКОРОСТЬ\n%.1f км/ч\nВЕРТ. %+.1f м/с</text></string>
+<string id="st_r1rd_ui_hud_altitude"><text>ОТ ВЗЛЁТА\n%+.1f м</text></string>
+<string id="st_r1rd_ui_hud_cargo"><text>ГРУЗ  %.1f / %.1f кг</text></string>
+<string id="st_r1rd_ui_hud_keys"><text>%s камера | %s фиксация\n%s меню | %s посадка\n%s отключиться</text></string>
+<string id="st_r1rd_ui_hud_route"><text>МАРШРУТ %d / %d</text></string>
+<string id="st_r1rd_ui_compat_renderer"><text>Полёт недоступен: необходим DX11.</text></string>
+<string id="st_r1rd_ui_compat_api"><text>Полёт недоступен: в движке нет нужной функции.</text></string>
+<string id="st_r1rd_ui_compat_shader"><text>Обработка изображения дрона отключена: несовместимые шейдеры.</text></string>
+<string id="st_r1rd_ui_compat_thermal"><text>Обработка изображения дрона отключена: нет нужных команд тепловизора.</text></string>
+<string id="st_r1rd_ui_hud_speed_title"><text>СКОРОСТЬ / км/ч</text></string>
+<string id="st_r1rd_ui_hud_alt_title"><text>ОТ ВЗЛЁТА / м</text></string>
+<string id="st_r1rd_ui_hud_pitch_title"><text>НАКЛОН КАМЕРЫ</text></string>
+<string id="st_r1rd_ui_hud_eta"><text>ОСТАЛОСЬ ~%02d:%02d</text></string>
+<string id="st_r1rd_ui_hud_link"><text>СВЯЗЬ %.0f%%</text></string>
+<string id="st_r1rd_ui_hud_vertical"><text>ВЕРТ. %+.1f м/с</text></string>
+<string id="st_r1rd_ui_hud_home"><text>ДОМ / %.0f м</text></string>
+<string id="st_r1rd_ui_hud_locked"><text>ТОЧКА ЗАХВАЧЕНА</text></string>
+<string id="st_r1rd_ui_hud_scanning"><text>СКАН %d%%</text></string>
+<string id="st_r1rd_ui_hud_target_distance"><text>%.0f м</text></string>
+<string id="st_r1rd_ui_tab_flight"><text>Полёт</text></string>
+<string id="st_r1rd_ui_tab_route"><text>Маршрут</text></string>
+<string id="st_r1rd_ui_tab_modules"><text>Модули</text></string>
+<string id="st_r1rd_ui_tab_cargo"><text>Груз</text></string>
+<string id="st_r1rd_ui_tab_service"><text>Сервис</text></string>
+<string id="st_r1rd_ui_empty_category"><text>Нет доступных предметов.</text></string>
+
+  <string id="st_r1rd_artifact_scanner"><text>Модуль поиска артефактов</text></string>
+  <string id="st_r1rd_artifact_scanner_descr"><text>Научный модуль для дрона. Обнаруживает свободные артефакты любого типа и стоимости в радиусе 100 м. При подлёте на 32 м раскрывает скрытые артефакты. Круговой индикатор мигает в направлении ближайшего артефакта; расстояние показано в центре. Звук детектора учащается при приближении и отключается в MCM. Захват клавишей G разрешён даже при перегрузе; масса груза увеличивает расход батареи и снижает разгон.</text></string>
+  <string id="st_r1rd_ui_artifact"><text>Поиск артефактов</text></string>
+  <string id="st_r1rd_ui_artifact_ahead"><text>впереди</text></string>
+  <string id="st_r1rd_ui_artifact_api"><text>Раскрытие артефактов недоступно: требуется API Modded Exes.</text></string>
+  <string id="st_r1rd_ui_artifact_contacts"><text>Контакты: %d / раскрытие: 32 м</text></string>
+  <string id="st_r1rd_ui_artifact_dir_1"><text>впереди</text></string>
+  <string id="st_r1rd_ui_artifact_dir_2"><text>спереди слева</text></string>
+  <string id="st_r1rd_ui_artifact_dir_3"><text>слева</text></string>
+  <string id="st_r1rd_ui_artifact_dir_4"><text>сзади слева</text></string>
+  <string id="st_r1rd_ui_artifact_dir_5"><text>сзади</text></string>
+  <string id="st_r1rd_ui_artifact_dir_6"><text>сзади справа</text></string>
+  <string id="st_r1rd_ui_artifact_dir_7"><text>справа</text></string>
+  <string id="st_r1rd_ui_artifact_dir_8"><text>спереди справа</text></string>
+  <string id="st_r1rd_ui_artifact_found"><text>АРТЕФАКТ: %.0f м / %s</text></string>
+  <string id="st_r1rd_ui_artifact_height"><text>Выс.</text></string>
+  <string id="st_r1rd_ui_artifact_left"><text>слева</text></string>
+  <string id="st_r1rd_ui_artifact_receiver"><text>АРТЕФАКТЫ / 100 м</text></string>
+  <string id="st_r1rd_ui_artifact_right"><text>справа</text></string>
+  <string id="st_r1rd_ui_artifact_search"><text>АРТЕФАКТ: поиск</text></string>
+  <string id="ui_mcm_r1rd_artifact_beep"><text>Звук модуля поиска артефактов</text></string>
+<string id="st_r1rd_ui_artifact_receiver_title"><text>АРТЕФАКТЫ</text></string>
+<string id="st_r1rd_ui_artifact_distance"><text>%.1f м</text></string>
+<string id="st_r1rd_ui_artifact_count_short"><text>Контактов: %d</text></string>
+<string id="st_r1rd_ui_artifact_search_short"><text>Поиск / 100 м</text></string>
+<string id="ui_mcm_r1rd_recovery_beep"><text>Звуковой маяк после посадки или падения</text></string>
+</string_table>

@@ -1,0 +1,116 @@
+[fpvd_trade_drone]:tch_junk
+class                                    = II_ATTCH
+kind                                     = i_tool
+; Imported FPV quadcopter, compiled as an X-Ray rigid skeletal model.
+visual                                   = dynamics\fpvd\fpv_drone.ogf
+inv_name                                 = st_fpvd_trade_drone
+inv_name_short                           = st_fpvd_trade_drone
+description                              = st_fpvd_trade_drone_descr
+icons_texture                            = ui\ui_fpvd_trade_drone
+inv_grid_x                               = 0
+inv_grid_y                               = 0
+inv_grid_width                           = 2
+inv_grid_height                          = 2
+cost                                     = 25000
+inv_weight                               = 0.8
+tier                                     = 3
+; Explicitly keep the inventory variant pickupable after it is dropped.
+can_take                                 = true
+; Show the same engine inventory condition strip used by armor/weapons.
+; Lua keeps this value synchronized with physical drone Hull.
+condition_bar                            = condition_progess_bar
+
+; Primary action: fly it.
+use1_functor                             = fpvd_fpv.menu
+use1_action_functor                      = fpvd_fpv.launch
+use1_allow_db                            = true
+; Recharge an empty/depleted drone from the inventory using one dead battery.
+use2_functor                             = fpvd_fpv.recharge_menu
+use2_action_functor                      = fpvd_fpv.recharge
+use2_allow_db                            = true
+
+; Dedicated scout variant. The thermal FOMOD option supplies its camera mode,
+; so this inventory item is only installed when that option is selected.
+[fpvd_trade_drone_thermal]:fpvd_trade_drone
+inv_name                                 = st_fpvd_trade_drone_thermal
+inv_name_short                           = st_fpvd_trade_drone_thermal
+description                              = st_fpvd_trade_drone_thermal_descr
+cost                                     = 85000
+inv_weight                               = 1.0
+tier                                     = 5
+can_trade                                = false
+
+; Flying hitbox/visual. Use the stock Anomaly physical-object binder.
+; v1.1.17 patches its hit method non-destructively for FPV drone sections only.
+[fpvd_fpv_world]:physic_object
+visual                                   = dynamics\fpvd\fpv_drone.ogf
+script_binding                           = bind_physic_object.init
+custom_data                              = scripts\fpvd_fpv_world.ltx
+mass                                     = 5.0
+
+[fpvd_fpv_world_thermal]:fpvd_fpv_world
+mass                                     = 5.0
+
+
+; -----------------------------------------------------------------------------
+; FPV Drone explosive payload support (v1.1.9)
+; Right-click the explosive itself and choose "Attach to FPV drone".
+; use3 is used so the vanilla IED placement action remains untouched.
+; -----------------------------------------------------------------------------
+![ied_new]
+use3_functor                             = fpvd_fpv.attach_payload_menu
+use3_action_functor                      = fpvd_fpv.attach_payload
+use3_allow_db                            = true
+
+![ied_rpg_new]
+use3_functor                             = fpvd_fpv.attach_payload_menu
+use3_action_functor                      = fpvd_fpv.attach_payload
+use3_allow_db                            = true
+
+[fpvd_trade_drone_ied]:fpvd_trade_drone
+inv_name                                 = st_fpvd_trade_drone_ied
+inv_name_short                           = st_fpvd_trade_drone_ied
+description                              = st_fpvd_trade_drone_ied_descr
+inv_weight                               = 1.55
+can_trade                                = false
+use3_functor                             = fpvd_fpv.detach_payload_menu
+use3_action_functor                      = fpvd_fpv.detach_payload
+use3_allow_db                            = true
+
+[fpvd_trade_drone_ied_rpg]:fpvd_trade_drone
+inv_name                                 = st_fpvd_trade_drone_ied_rpg
+inv_name_short                           = st_fpvd_trade_drone_ied_rpg
+description                              = st_fpvd_trade_drone_ied_rpg_descr
+inv_weight                               = 2.15
+can_trade                                = false
+use3_functor                             = fpvd_fpv.detach_payload_menu
+use3_action_functor                      = fpvd_fpv.detach_payload
+use3_allow_db                            = true
+
+[fpvd_fpv_world_ied]:fpvd_fpv_world
+mass                                     = 5.75
+
+[fpvd_fpv_world_ied_rpg]:fpvd_fpv_world
+mass                                     = 6.35
+
+
+; -----------------------------------------------------------------------------
+; v1.1.10 detonation proxies
+; The inventory IED sections are placement items and are not guaranteed to be
+; CExplosive objects when spawned directly. These hidden sections inherit the
+; original IED data but force the engine class to II_EXPLO so obj:explode(0)
+; generates a real X-Ray explosion event instead of leaving a placed mine.
+; explosive_fuelcan supplies any generic CExplosive defaults missing from the
+; IED section; the later IED parent and local overrides preserve its own data.
+; -----------------------------------------------------------------------------
+[fpvd_fpv_blast_ied]:explosive_fuelcan,ied_new
+class                                    = II_EXPLO
+can_take                                 = false
+cost                                     = 0
+inv_weight                               = 0
+
+[fpvd_fpv_blast_ied_rpg]:explosive_fuelcan,ied_rpg_new
+class                                    = II_EXPLO
+can_take                                 = false
+cost                                     = 0
+inv_weight                               = 0

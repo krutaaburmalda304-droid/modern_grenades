@@ -1,0 +1,76 @@
+-- Detect existing online artifacts, including invisible ones. Never respawn a zone.
+local contacts,stamp,owner={},-1000,nil
+local beep,next_beep,missing_api=nil,0,false
+local function module(s) return s and r1rd_inventory.module(s,"artifact") end
+function enabled(s) return module(s)~=nil end
+function is_artifact(o) return o and not o:parent() and o:is_inventory_item() and IsArtefact(o) end
+function clear()
+    contacts={};stamp=-1000;owner=nil;next_beep=0
+    if beep then beep:stop();beep=nil end
+end
+function update(s)
+    if not enabled(s) or not s.flight then clear();return end
+    if owner~=s.uid then clear();owner=s.uid end
+    local now=time_global();if now-stamp<500 then return end;stamp=now
+    local origin=s.flight.pos;local found={}
+    level.iterate_nearest(r1rd_world.v(origin),100,function(o)
+        if is_artifact(o) then
+            local d=r1rd_logic.dist(origin,o:position())
+            if d<=100 then
+                found[#found+1]={ref=r1rd_inventory.ref(o),distance=d}
+                if d<=32 then
+                    local af=o.get_artefact and o:get_artefact()
+                    if af and af.SwitchVisibility then
+                        -- The engine hides rank>0 artifacts after 5 s without a detector.
+                        af:SwitchVisibility(true)
+                    elseif not missing_api then
+                        missing_api=true;r1rd_core.log("artifact reveal unavailable: get_artefact / SwitchVisibility")
+                        r1rd_core.message("artifact_api")
+                    end
+                end
+            end
+        end
+        return false
+    end)
+    table.sort(found,function(a,b) return a.distance<b.distance end)
+    contacts=found
+end
+function targets(s)
+    if not enabled(s) or not s.flight or owner~=s.uid or time_global()-stamp>1500 then return {} end
+    local result={}
+    for _,c in ipairs(contacts) do
+        local o=r1rd_inventory.resolve(c.ref)
+        if is_artifact(o) then
+            local p=o:position();local d=r1rd_logic.dist(s.flight.pos,p)
+            if d<=100 then result[#result+1]={object=o,position=p,distance=d} end
+        end
+    end
+    table.sort(result,function(a,b) return a.distance<b.distance end)
+    return result
+end
+function nearest(s)
+    local c=targets(s)[1];if c then return c.object,c.distance end
+end
+function sector(s,p)
+    local angle=r1rd_logic.angles(s.flight.pos,p)-s.flight.yaw
+    -- 1 forward, 2 forward-left, ... 5 aft, ... 8 forward-right.
+    return math.floor((angle%(2*math.pi)+math.pi/8)/(math.pi/4))%8+1
+end
+function summary(s)
+    if not enabled(s) then return "" end
+    local o,d=nearest(s)
+    if o then return string.format(r1rd_core.text("artifact_found"),d,r1rd_core.text("artifact_dir_"..sector(s,o:position()))) end
+    return r1rd_core.text("artifact_search")
+end
+-- Only the operator watching the linked drone hears its detector.
+function audio(s)
+    if not s or not s.flight or s.flight.signal<=.05 or not enabled(s) or not db.actor or not r1rd_core.option("artifact_beep",true) then
+        if beep then beep:stop() end;next_beep=0;return
+    end
+    local _,d=nearest(s)
+    if not d then if beep then beep:stop() end;next_beep=0;return end
+    local now=time_global();if now<next_beep then return end
+    if not beep then beep=sound_object("detectors\\art_beep1") end
+    beep:play(db.actor,0,sound_object.s2d)
+    next_beep=now+200+1800*(d/100)^2
+end

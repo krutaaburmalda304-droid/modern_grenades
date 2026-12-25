@@ -1,0 +1,171 @@
+local overlays,thermal_owned,previous_mode,previous_enable,next_scan,tracked={},{},nil,nil,0,{}
+local sensor_text=""
+local contacts_list,scan_owner={},nil
+local view_inverse=matrix():identity()
+local view_frame=-1
+local function camera_inverse()
+    local d=device()
+    if view_frame~=d.frame then
+        view_frame=d.frame
+        view_inverse:invert(matrix():set(d.cam_right,d.cam_top,d.cam_dir,d.cam_pos))
+    end
+    return view_inverse
+end
+function summary() return sensor_text end
+-- Public snapshot for the UI; no live NPC references are persisted.
+function contacts() return contacts_list end
+function project(p)
+    -- Same projection as xrCore build_projection_HAT / CameraManager::ApplyDevice.
+    -- device.aspect_ratio is the engine projection factor (height / width).
+    local d=device();local a=d.cam_pos;local r=d.cam_right;local u=d.cam_top;local f=d.cam_dir
+    local x,y,z=p.x-a.x,p.y-a.y,p.z-a.z
+    local depth=x*f.x+y*f.y+z*f.z;if depth<=.05 then return end
+    local cot=1/math.tan(math.rad(d.fov)*.5)
+    local sx=512+512*d.aspect_ratio*cot*(x*r.x+y*r.y+z*r.z)/depth
+    local sy=384-384*cot*(x*u.x+y*u.y+z*u.z)/depth
+    if sx<0 or sx>1024 or sy<0 or sy>768 then return end
+    return sx,sy
+end
+function contact_position(c)
+    local npc=level.object_by_id(c.id)
+    if not npc or npc:name()~=c.name or not npc:alive() or npc:get_visual_name()~=c.visual then return end
+    if c.head and c.head~=65535 then return npc:bone_position(c.head) end
+    local p=npc:position();return {x=p.x,y=p.y+1,z=p.z}
+end
+local function remove(id)
+    local a=overlays[id]
+    if a then
+        if a.relay then if db.actor then db.actor:remove_attachment(a.key) end
+        else local o=level.object_by_id(id);if o and o:name()==a.name then o:remove_attachment(a.key) end end
+        overlays[id]=nil
+    end
+end
+function off()
+    if thermal_owned.enabled then
+        if get_console():get_integer("r__heatvision")==1 then exec_console_cmd("r__heatvision "..previous_enable) end
+        if math.abs(get_console():get_float("heat_vision_mode")-thermal_owned.mode)<.001 then exec_console_cmd("heat_vision_mode "..previous_mode) end
+    end
+    thermal_owned={}
+end
+function clear()
+    off();for id in pairs(overlays) do remove(id) end;tracked={};contacts_list={};scan_owner=nil;sensor_text="";next_scan=0;view_frame=-1
+end
+local function heat(mode)
+    if mode==0 then off();return end
+    if not r1rd_compat.thermal() then off();return end
+    mode=mode/10 -- engine console parameter is constrained to [0,1]
+    if not thermal_owned.enabled then
+        previous_mode=get_console():get_float("heat_vision_mode");previous_enable=get_console():get_integer("r__heatvision")
+        thermal_owned.enabled=true
+    end
+    if thermal_owned.mode~=mode then exec_console_cmd("heat_vision_mode "..mode);thermal_owned.mode=mode end
+    if get_console():get_integer("r__heatvision")~=1 then exec_console_cmd("r__heatvision 1") end
+end
+local function overlay(npc,shader)
+    local id=npc:id();local r=overlays[id]
+    if r and (r.name~=npc:name() or r.shader~=shader or r.visual~=npc:get_visual_name()) then remove(id);r=nil end
+    if not r then
+        local key="r1rd_scan_"..id;local relay=shader=="r1rd_silhouette"
+        local a=(relay and db.actor or npc):add_attachment(key,npc:get_visual_name())
+        a:set_position(0,0,0);a:set_rotation(0,0,0);a:set_scale(1)
+        local pose={}
+        if relay then
+            -- Camera attachments bypass the target's world visibility culling.
+            -- World-space NPC bones are converted into camera space; the engine
+            -- applies its camera transform when drawing this attachment.
+            a:set_type(script_attachment_type.CamAttached)
+            for bone,name in pairs(a:list_bones()) do
+                local entry={name=name,world=npc:bone_transform(name),result=matrix():identity()}
+                pose[#pose+1]=entry
+                a:bone_callback(bone,function() return entry.result:mul_43(camera_inverse(),entry.world) end,true)
+            end
+        else for bone,name in pairs(a:list_bones()) do a:bone_callback(bone,name,true) end end
+        a:set_shader(-1,shader,"r1\\recon_drone\\ui_white")
+        overlays[id]={name=npc:name(),key=key,shader=shader,visual=npc:get_visual_name(),relay=relay,pose=pose,next_pose=0}
+    end
+end
+function update(dt)
+    for id,r in pairs(overlays) do
+        if r.relay and time_global()>=r.next_pose then
+            local npc=level.object_by_id(id)
+            if not npc or npc:name()~=r.name or not npc:alive() then remove(id)
+            else
+                r.next_pose=time_global()+50
+                for _,bone in ipairs(r.pose) do bone.world=npc:bone_transform(bone.name) end
+            end
+        end
+    end
+    local s,obj=r1rd_core.active();local remote=r1rd_core.current_remote()
+    local glasses=db.actor:object("r1rd_glasses") and r1rd_state.all().glasses
+    local fw=s and r1rd_inventory.module(s,"firmware")
+    local tactical=glasses and fw and fw.mode=="tactical" and not remote
+    local thermal=remote and remote.flight.thermal or 0
+    if thermal>0 then
+        local capable,why=r1rd_compat.thermal()
+        if not capable then remote.flight.thermal=0;thermal=0;r1rd_core.message(why) end
+    end
+    local cam=remote and r1rd_inventory.module(remote,"camera")
+    heat(remote and (thermal>0 and thermal or (cam and cam.zoom>2 and 5 or 4)) or 0)
+    if time_global()<next_scan then return end;next_scan=time_global()+200
+    if not s or not s.flight or s.flight.signal<.05 or (not remote and not tactical) then
+        for id in pairs(overlays) do remove(id) end;sensor_text="";contacts_list={};tracked={};scan_owner=nil;return
+    end
+    local f=s.flight;local camera=r1rd_inventory.module(s,"camera");local td=thermal>0 and r1rd_inventory.module(s,"thermal")
+    local scan_range=r1rd_scan.range(level.rain_factor())
+    local range=td and td.range or (camera and camera.range or 60)
+    local candidates={};local origin=r1rd_core.camera_pos(s);local direction=r1rd_logic.direction(f.yaw,f.pitch)
+    local half=math.cos(math.rad(45)/f.zoom)
+    for id,r in pairs(r1rd_npc.targets()) do
+        local npc=level.object_by_id(id)
+        if npc and npc:name()==r.name and npc:alive() then
+            local p=npc:position();local target={x=p.x,y=p.y+1,z=p.z};local d=r1rd_logic.dist(origin,target)
+            if d<range and d>.1 then
+                local dot=((target.x-origin.x)*direction.x+(target.y-origin.y)*direction.y+(target.z-origin.z)*direction.z)/d
+                if dot>half then candidates[#candidates+1]={npc=npc,dist=d,target=target,id=id} end
+            end
+        end
+    end
+    table.sort(candidates,function(a,b) return a.dist<b.dist end)
+    local owner=remote and remote.uid
+    if owner~=scan_owner then tracked={};scan_owner=owner end
+    local keep,seen={},{};local new_contacts={}
+    for i=1,math.min(16,#candidates) do
+        local c=candidates[i]
+        -- The thermal world attachment is depth-tested per pixel. A single ray
+        -- to the torso would discard exposed heads/limbs behind partial cover.
+        -- Tactical glasses use a different, non-depth-tested shader: keep LOS.
+        local head=c.npc:bone_id("bip01_head")
+        local head_pos=head~=65535 and c.npc:bone_position(head) or nil
+        local chest=c.npc:bone_id("bip01_spine2")
+        if chest~=65535 then c.target=c.npc:bone_position(chest) end
+        local visible=r1rd_world.visible(origin,c.target,obj,c.npc)
+        if not visible and head_pos then visible=r1rd_world.visible(origin,head_pos,obj,c.npc) end
+        if thermal>0 then
+            overlay(c.npc,"r1rd_thermal_model");keep[c.id]=true
+        end
+        if visible then
+            local enemy=c.npc:relation(db.actor)==game_object.enemy
+            if thermal==0 and tactical and enemy then
+                overlay(c.npc,"r1rd_silhouette");keep[c.id]=true
+            end
+            local screen_x,screen_y
+            if remote then screen_x,screen_y=project(head_pos or c.target) end
+            local in_frame=screen_x and screen_x>=12 and screen_x<=1012 and screen_y>=16 and screen_y<=752
+            if in_frame and c.dist<=scan_range and fw and fw.mode=="recon" and #new_contacts<8 then
+                local name,visual=c.npc:name(),c.npc:get_visual_name()
+                local t=tracked[c.id]
+                if not t or t.name~=name or t.visual~=visual then
+                    t={id=c.id,name=name,visual=visual,progress=0,last=time_global()}
+                    tracked[c.id]=t
+                end
+                r1rd_scan.advance(t,c.dist,level.rain_factor(),time_global())
+                t.head=head;t.distance=c.dist
+                t.faction=t.progress>=1 and c.npc:character_community() or nil
+                seen[c.id]=true;new_contacts[#new_contacts+1]=t
+            end
+        end
+    end
+    for id in pairs(overlays) do if not keep[id] then remove(id) end end
+    for id in pairs(tracked) do if not seen[id] then tracked[id]=nil end end
+    contacts_list=new_contacts;sensor_text=""
+end

@@ -1,0 +1,34 @@
+-- Scalar s.beacon persists through r1rd_state; sound handles never enter saves.
+local sounds,next_check={},0
+function forget(uid)
+    local b=sounds[uid];if b then b.sound:stop();sounds[uid]=nil end
+end
+function clear()
+    for uid in pairs(sounds) do forget(uid) end
+    next_check=0
+end
+function start(s)
+    s.beacon=true
+    r1rd_core.log("recovery beacon armed "..s.uid)
+end
+function update()
+    local now=time_global();if now<next_check then return end;next_check=now+500
+    local keep={}
+    for _,b in r1rd_bind.each() do
+        local s=r1rd_state.get(b.uid);local o=b.object
+        if s and s.beacon then
+            if o:parent() or s.flight then
+                s.beacon=nil;forget(b.uid)
+            elseif db.actor and r1rd_core.option("recovery_beep",true) then
+                keep[b.uid]=true
+                local a=sounds[b.uid]
+                if not a then a={sound=sound_object("detectors\\art_beep1"),due=0};sounds[b.uid]=a end
+                if now>=a.due then
+                    a.sound:play_at_pos(o,o:position(),0,sound_object.s3d)
+                    a.due=now+2000
+                end
+            end
+        end
+    end
+    for uid in pairs(sounds) do if not keep[uid] then forget(uid) end end
+end

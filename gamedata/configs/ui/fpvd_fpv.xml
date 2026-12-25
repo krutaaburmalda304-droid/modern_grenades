@@ -1,0 +1,75 @@
+<w>
+    <damage_noise x="0" y="0" width="1024" height="768" stretch="1">
+        <texture>ui\fpvd_fpv_noise_1</texture>
+    </damage_noise>
+    <night_noise x="0" y="0" width="1024" height="768" stretch="1">
+        <texture>ui\fpvd_fpv_noise_1</texture>
+    </night_noise>
+
+    <lost_signal x="212" y="318" width="600" height="86">
+        <text font="letterica18" align="c" vert_align="c" complex_mode="1" r="255" g="120" b="95"/>
+    </lost_signal>
+    <damage_signal x="272" y="420" width="480" height="26">
+        <text font="letterica16" align="c" r="255" g="105" b="82"/>
+    </damage_signal>
+    <status x="262" y="206" width="500" height="24">
+        <text font="letterica16" align="c" r="255" g="187" b="96"/>
+    </status>
+
+    <!-- Top-left: link quality / RSSI / orientation -->
+    <osd_tl x="26" y="24" width="260" height="42">
+        <text font="letterica16" align="l" complex_mode="1" r="255" g="255" b="255"/>
+    </osd_tl>
+
+    <!-- Top-right: flight time / range -->
+    <osd_tr x="738" y="24" width="260" height="42">
+        <text font="letterica16" align="r" complex_mode="1" r="255" g="255" b="255"/>
+    </osd_tr>
+
+    <!-- Top-center: flight/camera mode capsule -->
+    <mode x="362" y="26" width="300" height="20">
+        <text font="letterica16" align="c" r="184" g="233" b="255"/>
+    </mode>
+
+    <!-- Bottom-left: battery -->
+    <osd_bl x="26" y="666" width="220" height="40">
+        <text font="letterica16" align="l" complex_mode="1" r="255" g="255" b="255"/>
+    </osd_bl>
+    <battery_bar_bg x="26" y="710" width="160" height="4">
+        <texture>ui_inGame2_Patroni_HUD_gold_bar</texture>
+    </battery_bar_bg>
+    <battery_bar x="26" y="710" width="160" height="4" horz="1" min="0" max="1" pos="1" stretch="1">
+        <progress><texture>ui_inGame2_Patroni_HUD_gold_bar</texture></progress>
+    </battery_bar>
+
+    <!-- Bottom-right: hull / payload -->
+    <osd_br x="778" y="666" width="220" height="40">
+        <text font="letterica16" align="r" complex_mode="1" r="255" g="255" b="255"/>
+    </osd_br>
+    <hull_bar_bg x="838" y="710" width="160" height="4">
+        <texture>ui_inGame2_Patroni_HUD_gold_bar</texture>
+    </hull_bar_bg>
+    <hull_bar x="838" y="710" width="160" height="4" horz="1" min="0" max="1" pos="1" stretch="1">
+        <progress><texture>ui_inGame2_Patroni_HUD_gold_bar</texture></progress>
+    </hull_bar>
+
+    <!-- Bottom-center: speed readout -->
+    <speed x="412" y="662" width="200" height="30">
+        <text font="letterica18" align="c" r="255" g="255" b="255"/>
+    </speed>
+    <agl x="412" y="692" width="200" height="18">
+        <text font="letterica16" align="c" r="184" g="233" b="255"/>
+    </agl>
+
+    <!-- Thin control reminder, low-emphasis -->
+    <controls x="262" y="746" width="500" height="18">
+        <text font="letterica16" align="c" r="150" g="160" b="158"/>
+    </controls>
+
+    <!-- Minimal center reticle -->
+    <reticle x="478" y="360" width="68" height="48">
+        <text font="letterica16" align="c" vert_align="c" complex_mode="1" r="255" g="255" b="255">  .
+- + -
+  .</text>
+    </reticle>
+</w>

@@ -1,0 +1,43 @@
+// R1RD_UNIVERSAL_GLASS_016
+// R1 drone thermal display. Engine heat buffer + depth-tested biological overlays.
+// Background luminance is context, not a simulation of material temperature.
+#include "common.h"
+Texture2D s_heat;
+float4 heatvision_params2;
+float4 main(p_screen I):SV_Target {
+    float mode=heatvision_params2.w*10;
+    if(mode>4.5) return s_image.Sample(smp_nofilter,I.tc0);
+    if(mode>3.5) {
+        float2 grid=float2(480,480*screen_res.y/screen_res.x);
+        float2 uv=(floor(I.tc0*grid)+.5)/grid;
+        float3 low=s_image.Sample(smp_nofilter,uv).rgb;
+        return float4(floor(saturate(low)*63+.5)/63,1);
+    }
+    float3 scene=s_image.Sample(smp_nofilter,I.tc0).rgb;
+    float hot=saturate(s_heat.Sample(smp_nofilter,I.tc0).r);
+    // A readable cool midtone range instead of crushing the world to black.
+    // Existing scene/heat samples only: no blur, history or temperature simulation.
+    float luminance=saturate(dot(scene,float3(.2126,.7152,.0722)));
+    float context=.18+.34*sqrt(luminance);
+    float warmth=smoothstep(.18,.55,hot);
+    // One existing G-buffer read provides per-pixel surface shape, including
+    // normal-map detail. No neighbourhood blur or extra render pass.
+    #ifdef USE_MSAA
+    float4 surface=s_position.Load(int2(I.tc0*screen_res.xy),0);
+    #else
+    float4 surface=s_position.Sample(smp_nofilter,I.tc0);
+    #endif
+    float3 normal=gbuf_unpack_normal(surface.xy);
+    float facing=abs(normal.z);
+    float body=.48+.16*facing+.06*hot;
+    float t=lerp(context,max(context,body),warmth);
+    float3 result=t.xxx;
+    if(mode>1.5 && mode<2.5) result=1-result;
+    if(mode>2.5) {
+        // Muted warm grey/ochre targets, without luminous yellow/white peaks.
+        float3 cool=lerp(float3(.07,.09,.12),float3(.43,.46,.48),saturate(t/.56));
+        float3 warm=lerp(float3(.48,.39,.29),float3(.76,.68,.52),saturate((t-.54)/.20));
+        result=lerp(cool,warm,smoothstep(.52,.68,t));
+    }
+    return float4(result,1);
+}

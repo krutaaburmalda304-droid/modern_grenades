@@ -1,0 +1,10 @@
+function range(rain) return 100-45*r1rd_logic.clamp(rain,0,1) end
+function duration(distance,rain)
+    local ratio=r1rd_logic.clamp(distance/range(rain),0,1)
+    return (1.5+16*ratio^4)*(1+.5*r1rd_logic.clamp(rain,0,1))
+end
+function advance(contact,distance,rain,now)
+    local elapsed=r1rd_logic.clamp((now-contact.last)/1000,0,.4)
+    contact.last=now
+    contact.progress=math.min(1,contact.progress+elapsed/duration(distance,rain))
+end

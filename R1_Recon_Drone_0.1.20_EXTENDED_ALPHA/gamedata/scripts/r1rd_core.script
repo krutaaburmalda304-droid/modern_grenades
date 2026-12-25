@@ -1,0 +1,463 @@
+local remote,keys,last,installed,next_slow=nil,{},nil,false,0
+local pending_use,pending_launch,pending_station
+local old_fov,our_fov,old_body
+function text(key) return game.translate_string("st_r1rd_ui_"..key) end
+function log(s) printf("[R1RD 0.1.20 EXTENDED] %s",s) end
+function message(key)
+    local body=text(key)
+    if key:find("^compat_") then body=body.." ["..r1rd_compat.detail().."]" end
+    r1rd_news.send(key,body);log(key)
+end
+function notice_text() return "" end
+function option(k,default)
+    local v=ui_mcm and ui_mcm.get and ui_mcm.get("r1rd/"..k)
+    if type(v)==type(default) then return v end;return default
+end
+function selected() return r1rd_state.get(r1rd_state.all().selected) end
+function active()
+    for _,b in r1rd_bind.each() do
+        local s=r1rd_state.get(b.uid)
+        if s and s.flight and s.flight.level==level.name() then return s,b.object end
+    end
+end
+function current_remote() return remote and r1rd_state.get(remote) end
+function clear_input() keys={} end
+local function flight_input_available()
+    return not r1rd_ui.is_open() and actor_menu.is_hud_free()
+end
+function select(uid) local s=r1rd_state.get(uid);if s and r1rd_logic.items[s.section].kind=="platform" then r1rd_state.all().selected=uid end end
+function menu_label(obj) return r1rd_logic.items[obj:section()] and text("service") or "" end
+function menu_action(obj) pending_use={uid=r1rd_bind.uid(obj),menu=true};hide_hud_inventory() end
+local function controller() return db.actor and db.actor:object("r1rd_controller") end
+local function flight_capable()
+    return r1rd_compat.flight()
+end
+function leave_camera()
+    if remote and db.actor and level.present() and level.remove_cam_custom_position_direction then level.remove_cam_custom_position_direction() end
+    if our_fov and old_fov and math.abs(get_console():get_float("fov")-our_fov)<.1 then exec_console_cmd("fov "..old_fov) end
+    if old_body~=nil and get_console():get_integer("show_actor_body")==2 then exec_console_cmd("show_actor_body "..old_body) end
+    old_body=nil
+    old_fov=nil;our_fov=nil;remote=nil;keys={}
+    if r1rd_optics then r1rd_optics.off() end
+end
+function connect(s)
+    if not controller() then return false,"controller_required" end
+    if not s or not s.flight then return false,"no_drone" end
+    if s.flight.level~=level.name() then return false,"same_level" end
+    local capable,why=flight_capable();if not capable then return false,why end
+    if s.flight.signal and s.flight.signal<.05 then return false,"lost" end
+    leave_camera();remote=s.uid;old_fov=get_console():get_float("fov");keys={}
+    old_body=get_console():get_integer("show_actor_body");exec_console_cmd("show_actor_body 2");return true
+end
+function launch(s)
+    if not s then return false,"no_platform" end
+    if pending_launch or r1rd_inventory.busy(s) then return false,"installing" end
+    local capable,why=flight_capable();if not capable then return false,why end
+    if s.flight then return connect(s) end
+    if not controller() then return false,"controller_required" end
+    local obj=r1rd_bind.object(s.uid);if not obj then return false,"unavailable" end
+    local safe,why=r1rd_compat.platform(obj);if not safe then return false,why end
+    if not r1rd_inventory.accessible(obj) then return false,"nearby" end
+    r1rd_inventory.refresh(s,obj);r1rd_inventory.flush_weight()
+    local battery,b=r1rd_inventory.module(s,"battery");if not battery or b.wh<1 then return false,"no_battery" end
+    local cam=r1rd_inventory.module(s,"camera");local props=r1rd_inventory.module(s,"props")
+    if not cam or not props then return false,"no_camera" end
+    local def=r1rd_logic.items[s.section];local total=r1rd_inventory.mass(s)
+    if total>def.payload*props.lift+2 then return false,"overweight" end
+    if s.hp<=0 then return false,"destroyed" end
+    if active() then return false,"land_first" end
+    local p=r1rd_world.deploy_position(def.radius);if not p then return false,"blocked" end
+    if r1rd_inventory.actor_has(obj) then db.actor:drop_item(obj) end
+    pending_launch={uid=s.uid,pos=p,deadline=time_global()+3000};return true
+end
+local function finish_launch(s,obj,pos)
+    if not r1rd_world.freeze(obj) then return false end
+    local home=r1rd_logic.copy(pos);pos.y=pos.y+.9
+    r1rd_world.move(obj,pos,0)
+    local d=device().cam_dir;local yaw,pitch=r1rd_logic.angles({x=0,y=0,z=0},d)
+    s.beacon=nil;r1_rd_beacon.forget(s.uid)
+    s.flight={level=level.name(),home=home,pos=pos,yaw=yaw,pitch=-.2,zoom=1,mode="manual",thermal=0,
+        path={r1rd_logic.copy(pos)},path_length=0,signal=1,orbit=0,launch_actor=r1rd_world.p(db.actor:position())}
+    alife():set_switch_online(obj:id(),true);alife():set_switch_offline(obj:id(),false)
+    log("launch "..s.uid);connect(s);return true
+end
+function command(name,s)
+    s=s or current_remote() or selected();if not s or not s.flight then return false,"no_drone" end
+    local f=s.flight
+    if name=="pickup" or name:sub(1,6)=="route_" then return r1rd_nav.command(name,s)
+    elseif name=="grip" then return r1rd_grip.command(s)
+    elseif name=="manual" or name=="hover" then f.mode=name;f.nav=nil
+    elseif name=="return" then f.mode="return";f.return_index=#f.path;f.lock=nil;f.nav=nil
+    elseif name=="land" then f.mode="land";f.lock=nil
+    elseif name=="follow" then
+        local fw=r1rd_inventory.module(s,"firmware")
+        if not fw or (fw.mode~="cargo" and fw.mode~="tactical") then return false,"cargo_required" end
+        f.mode=f.mode=="follow" and "hover" or "follow"
+    elseif name=="patrol" then
+        local fw=r1rd_inventory.module(s,"firmware")
+        if not fw or fw.mode~="tactical" then return false,"tactical_required" end
+        f.mode=f.mode=="patrol" and "hover" or "patrol";f.center=r1rd_logic.copy(f.lock or f.pos);f.center.y=f.pos.y;f.orbit=nil;f.patrol=nil;f.lock=nil;f.nav=nil
+    elseif name=="lock" then
+        if f.lock then f.lock=nil;message("unlocked");return true end
+        local obj=r1rd_bind.object(s.uid);local dir=r1rd_logic.direction(f.yaw,f.pitch)
+        local dist,_,_,hit=r1rd_world.ray(camera_pos(s),dir,300,obj)
+        if not hit then return false,"no_point" end
+        local p=camera_pos(s);f.lock={x=p.x+dir.x*dist,y=p.y+dir.y*dist,z=p.z+dir.z*dist};message("locked")
+    elseif name=="thermal" then
+        local capable,why=r1rd_compat.thermal();if not capable then return false,why end
+        local d=r1rd_inventory.module(s,"thermal");if not d then return false,"no_module" end
+        f.thermal=(f.thermal+1)%(d.modes+1)
+    end
+    s.revision=(s.revision or 0)+1;return true
+end
+function camera_pos(s)
+    local f=s.flight;local d=r1rd_logic.direction(f.yaw,0)
+    -- Actual model lens socket: Blender forward .199, height .118, scaled
+    -- 1 / 1.5 / 2.1. Keep the sensor below the rotor plane, ahead of its glass.
+    local scale=r1rd_logic.items[s.section].center/.195
+    return {x=f.pos.x+d.x*.22*scale,y=f.pos.y+.118*scale,z=f.pos.z+d.z*.22*scale}
+end
+function station_deploy(s)
+    local obj=r1rd_bind.object(s.uid);if not obj then return false,"unavailable" end
+    if s.deployed then return true end
+    if not r1rd_inventory.actor_has(obj) then return false,"nearby" end
+    local p=r1rd_world.deploy_position(.9);if not p then return false,"blocked" end
+    r1rd_state.station_tick(s);db.actor:drop_item(obj)
+    pending_station={uid=s.uid,pos=p,deadline=time_global()+3000};return true
+end
+function station_pack(s)
+    local obj=r1rd_bind.object(s.uid)
+    if not r1rd_inventory.accessible(obj) then return false,"nearby" end
+    r1rd_state.station_tick(s);s.deployed=false;s.exposure=0
+    obj:set_visual_name("r1\\recon_drone\\solar_panel_folded")
+    local sh=obj:get_physics_shell();if sh then sh:unfreeze() end
+    return true
+end
+function toggle_glasses() r1rd_state.all().glasses=not r1rd_state.all().glasses end
+function repair(s)
+    if s.flight then return false,"land_first" end
+    if db.actor:money()<2500 then return false,"no_money" end
+    local o=r1rd_bind.object(s.uid);if not r1rd_inventory.accessible(o) then return false,"nearby" end
+    db.actor:give_money(-2500);s.hp=r1rd_logic.items[s.section].hp;return true
+end
+function result(ok,err) if not ok and err then message(err) end;return ok end
+-- Stop scripted motion before returning this same item to engine physics.
+function crash(s,obj)
+    if not s or not s.flight then return end
+    local f=s.flight
+    r1rd_grip.release(s)
+    if remote==s.uid then leave_camera() end
+    r1rd_effects.clear()
+    s.flight=nil;r1_rd_beacon.start(s)
+    if obj then
+        local sh=obj:get_physics_shell()
+        if sh then
+            sh:unfreeze()
+            -- ReleaseFixed restores mass/gravity but does not wake a sleeping body.
+            obj:force_set_position(obj:position(),true)
+            sh:set_linear_vel(r1rd_world.v(f.velocity or {x=0,y=0,z=0}))
+        end
+        alife():set_switch_offline(obj:id(),true)
+    end
+    log("physical crash "..s.uid);message("destroyed")
+end
+function object_removed(uid,obj)
+    r1_rd_beacon.forget(uid)
+    local s=r1rd_state.get(uid)
+    if s and s.flight then
+        local f=s.flight
+        local se=obj and alife():object(obj:id())
+        log(string.format("removal detail id=%s server=%s parent=%s hp=%s actor_distance=%.1f",tostring(obj and obj:id()),tostring(se~=nil),tostring(obj and obj:parent()~=nil),tostring(s.hp),db.actor and r1rd_logic.dist(f.pos,db.actor:position()) or -1))
+        log(string.format("flight object net_destroy uid=%s mode=%s pos=%.2f,%.2f,%.2f",uid,f.mode,f.pos.x,f.pos.y,f.pos.z))
+        if remote==uid then leave_camera();message("unavailable") end
+    end
+end
+local function land(s,obj)
+    local f=s.flight;local g=r1rd_world.ground(f.pos,obj,r1rd_grip.obstacle_ignore(s))
+    if g and r1rd_logic.dist(g,f.pos)<r1rd_world.landing_clearance(r1rd_logic.items[s.section].radius) then
+        r1rd_grip.release(s)
+        r1rd_world.move(obj,g,f.yaw);local sh=obj:get_physics_shell();if sh then sh:unfreeze() end
+        if remote==s.uid then leave_camera() end
+        s.flight=nil;r1_rd_beacon.start(s);alife():set_switch_offline(obj:id(),true);message("landed");return true
+    end
+    return false
+end
+local function approach(a,b,step)
+    local d=r1rd_logic.dist(a,b);return r1rd_logic.lerp(a,b,d>0 and math.min(1,step/d) or 1)
+end
+local function flight_step(s,obj,dt)
+    local f=s.flight;local def=r1rd_logic.items[s.section]
+    if f.level~=level.name() then return end
+    if obj:parent() then
+        r1rd_grip.release(s);if remote==s.uid then leave_camera() end;s.flight=nil;return
+    end
+    if s.hp<=0 then crash(s,obj);return end
+    if not r1rd_world.freeze(obj) then
+        if not f.shell_missing then
+            f.shell_missing=true;f.mode="hover"
+            log("flight physics shell unavailable "..s.uid);message("unavailable")
+        end
+        if remote==s.uid then leave_camera() end
+        return
+    end
+    f.shell_missing=nil
+    local bd,b=r1rd_inventory.module(s,"battery");local props=r1rd_inventory.module(s,"props")
+    if not bd or not b or not props then f.mode="land";f.thermal=0 end
+    local held=r1rd_grip.mass(s)
+    local total,cargo=(s.total_mass or 0)+held,(s.cargo_mass or 0)+held;local speed=def.speed
+    local acceleration=5*(props and props.lift or 1)/(1+total/math.max(1,def.mass))
+    f.acceleration=math.max(1.2,acceleration)
+    f.velocity=f.velocity or {x=0,y=0,z=0}
+    local td=f.thermal>0 and r1rd_inventory.module(s,"thermal") or nil
+    local watts=r1rd_logic.demand(def,props,td,cargo,r1rd_logic.dist(f.velocity,{x=0,y=0,z=0}))
+    f.watts=watts;f.cargo=cargo;f.payload=def.payload*(props and props.lift or 1)
+    if total>f.payload+2 and not (f.grip and f.grip.artifact) then f.mode="land" end
+    if b then
+        b.wh=math.max(0,b.wh-watts*dt/3600)
+        if b.wh<=0 then f.mode="land"
+        elseif f.mode~="return" and f.mode~="land" and b.wh<r1rd_logic.return_reserve(f.path_length,speed,watts) then command("return",s);message("returning") end
+    end
+    if f.mode~="return" and f.mode~="land" and f.signal<.05 then command("return",s);message("lost");if remote==s.uid then leave_camera() end end
+    local target=r1rd_logic.copy(f.pos)
+    if f.mode=="manual" and remote==s.uid then
+        local function k(n) return r1rd_keys.held(n,keys) and 1 or 0 end
+        f.yaw=f.yaw+(k("yaw_left")-k("yaw_right"))*dt
+        if not f.lock then f.pitch=r1rd_logic.clamp(f.pitch+(k("pitch_up")-k("pitch_down"))*dt,-1.48,1.35) end
+        local z,x,y=k("forward")-k("back"),k("right")-k("left"),k("up")-k("down")
+        local length=math.max(1,math.sqrt(x*x+y*y+z*z));local dir=r1rd_logic.direction(f.yaw,0)
+        target.x=target.x+(dir.x*z+dir.z*x)*speed*dt/length;target.z=target.z+(dir.z*z-dir.x*x)*speed*dt/length
+        target.y=target.y+y*speed*.6*dt/length
+    elseif f.mode=="return" then
+        local wp=r1rd_return.target(s,obj)
+        if wp then
+            target=approach(f.pos,wp,r1rd_logic.approach_speed(r1rd_logic.dist(f.pos,wp),speed,f.acceleration)*dt)
+        end
+    elseif f.mode=="land" then
+        if land(s,obj) then return end;target.y=target.y-dt*1.8
+    elseif f.mode=="follow" then
+        local a=db.actor:position();local d=db.actor:direction();local aim={x=a.x-d.x*4,y=a.y+5,z=a.z-d.z*4}
+        target=approach(f.pos,aim,r1rd_logic.approach_speed(r1rd_logic.dist(f.pos,aim),speed,f.acceleration)*dt)
+    elseif f.mode=="patrol" then
+        target=r1rd_patrol.step(s,obj,dt,speed)
+    elseif f.mode=="route" or f.mode=="pickup" then
+        target=r1rd_nav.step(s,obj,dt,speed)
+    elseif f.mode=="pickup_descent" then
+        if r1rd_nav.descent_safe(s,obj) then
+            if land(s,obj) then return end;target.y=target.y-dt*.8
+        end
+    end
+    local previous_velocity=r1rd_logic.copy(f.velocity)
+    target,f.velocity=r1rd_logic.inertial_step(f.pos,f.velocity,target,dt,f.acceleration)
+    local grip_blocked;target,grip_blocked=r1rd_grip.constrain(s,obj,target)
+    local pos,blocked=r1rd_world.sweep(f.pos,target,def.radius,obj,r1rd_grip.obstacle_ignore(s))
+    blocked=blocked or grip_blocked
+    if blocked then f.velocity={x=0,y=0,z=0} end
+    if blocked and f.mode=="patrol" then f.patrol=nil end
+    if blocked and (f.mode=="route" or f.mode=="pickup" or f.mode=="pickup_descent") then r1rd_nav.stop(s,"route_blocked") end
+    if blocked and not f.blocked then message("blocked") end
+    f.blocked=blocked
+    if blocked and f.mode=="return" then f.blocked_time=(f.blocked_time or 0)+dt;if f.blocked_time>4 then f.mode="land" end else f.blocked_time=0 end
+    f.pos=pos
+    if f.mode~="return" and f.mode~="land" and r1rd_logic.dist(f.path[#f.path],pos)>1.5 then
+        if #f.path>=768 then command("return",s)
+        else f.path_length=f.path_length+r1rd_logic.dist(f.path[#f.path],pos);f.path[#f.path+1]=r1rd_logic.copy(pos) end
+    end
+    if f.lock then f.yaw,f.pitch=r1rd_logic.angles(camera_pos(s),f.lock);f.lock_blocked=not r1rd_world.visible(camera_pos(s),f.lock,obj) end
+    local ax=dt>0 and (f.velocity.x-previous_velocity.x)/dt or 0
+    local az=dt>0 and (f.velocity.z-previous_velocity.z)/dt or 0
+    ax=ax+f.velocity.x*.18;az=az+f.velocity.z*.18
+    local dir=r1rd_logic.direction(f.yaw,0);local smooth=1-math.exp(-dt*5)
+    local pitch=r1rd_logic.clamp(-(ax*dir.x+az*dir.z)/9.81,-.3,.3)
+    local roll=r1rd_logic.clamp((ax*dir.z-az*dir.x)/9.81,-.3,.3)
+    f.body_pitch=(f.body_pitch or 0)+(pitch-(f.body_pitch or 0))*smooth
+    f.body_roll=(f.body_roll or 0)+(roll-(f.body_roll or 0))*smooth
+    r1rd_world.move(obj,pos,f.yaw,f.body_pitch,f.body_roll);r1rd_grip.update(s)
+    if remote==s.uid then
+        local cam=r1rd_inventory.module(s,"camera");f.zoom=r1rd_logic.clamp(f.zoom,1,cam and cam.zoom or 1)
+        our_fov=2*math.atan(math.tan(math.rad(old_fov)/2)/f.zoom)*180/math.pi
+        if math.abs(get_console():get_float("fov")-our_fov)>.05 then exec_console_cmd("fov "..our_fov) end
+        level.set_cam_custom_position_direction(r1rd_world.v(camera_pos(s)),r1rd_world.v(f.yaw,f.pitch,0),1,false,false)
+    end
+end
+local function signal(s)
+    local f=s.flight;local d=r1rd_logic.items[s.section]
+    local range=d.range*r1rd_logic.clamp(option("range",1),.5,1.5)
+    local quality=r1rd_logic.clamp(1-r1rd_logic.dist(f.pos,db.actor:position())/range,0,1)
+    if r1rd_jammers then quality=quality*(1-r1rd_jammers.interference(f.pos)) end
+    return quality
+end
+local function update()
+    if not db.actor then return end
+    r1rd_compat.startup()
+    local flight_ok=r1rd_compat.flight()
+    if not flight_ok and remote then leave_camera() end
+    if remote and not r1rd_bind.object(remote) then
+        log("remote object unavailable "..remote);leave_camera();message("unavailable")
+    end
+    local now=time_global();local dt=last and r1rd_logic.clamp((now-last)/1000,0,.1) or 0;last=now
+    if not db.actor:alive() then leave_camera();local s=active();if s then command("land",s) end end
+    if device():is_paused() then keys={};return end
+    if remote and not flight_input_available() then clear_input() end
+    if pending_launch and not flight_ok then pending_launch=nil end
+    if pending_launch then
+        local s=r1rd_state.get(pending_launch.uid);local o=r1rd_bind.object(pending_launch.uid)
+        if s and o and not o:parent() and finish_launch(s,o,pending_launch.pos) then pending_launch=nil
+        elseif now>pending_launch.deadline then pending_launch=nil;message("unavailable") end
+    end
+    if pending_station then
+        local s=r1rd_state.get(pending_station.uid);local o=r1rd_bind.object(pending_station.uid)
+        if s and o and not o:parent() and o:get_physics_shell() then
+            o:set_visual_name("r1\\recon_drone\\solar_charger_station");r1rd_world.freeze(o);r1rd_world.move(o,pending_station.pos,0)
+            s.deployed=true;s.pos=pending_station.pos;s.level=level.name();s.batteries=s.batteries or {};s.last_charge=r1rd_state.now()
+            local _,_,_,roof=r1rd_world.ray({x=s.pos.x,y=s.pos.y+1.6,z=s.pos.z},{x=0,y=1,z=0},200,o)
+            s.exposure=roof and 0 or .75;pending_station=nil;if roof then message("no_sky") end
+        elseif now>pending_station.deadline then pending_station=nil;message("unavailable") end
+    end
+    if pending_use then
+        local u=pending_use;pending_use=nil;local s=u.uid and r1rd_state.get(u.uid)
+        if s then
+            local def=r1rd_logic.items[s.section]
+            if def.kind=="glasses" and not u.menu then toggle_glasses()
+            elseif def.kind=="controller" and active() and not u.menu then result(connect(active()))
+            else leave_camera();r1rd_ui.open(s) end
+        end
+    end
+    for _,b in r1rd_bind.each() do
+        local s=r1rd_state.get(b.uid)
+        if s and s.flight and flight_ok then
+            local safe=r1rd_compat.platform(b.object)
+            if safe then flight_step(s,b.object,dt) end
+        end
+    end
+    if now>=next_slow then
+        next_slow=now+500
+        for _,b in r1rd_bind.each() do
+            local s=r1rd_state.get(b.uid);local d=s and r1rd_logic.items[s.section]
+            if d and (d.kind=="platform" or d.kind=="station") then
+                r1rd_inventory.refresh(s,b.object)
+                if s.flight then
+                    alife():set_switch_online(b.object:id(),true);alife():set_switch_offline(b.object:id(),false)
+                    s.flight.signal=signal(s)
+                end
+                if s.deployed then
+                    if b.object:parent() then r1rd_state.station_tick(s);s.deployed=false;b.object:set_visual_name("r1\\recon_drone\\solar_panel_folded")
+                    else r1rd_world.freeze(b.object);b.object:set_visual_name("r1\\recon_drone\\solar_charger_station");r1rd_world.move(b.object,s.pos,0) end
+                end
+            end
+        end
+        r1rd_inventory.flush_weight()
+        r1rd_state.advance_stations()
+        if flight_ok and r1rd_jammers then r1rd_jammers.update() end
+        if flight_ok and r1rd_artifacts then for _,ab in r1rd_bind.each() do local as=r1rd_state.get(ab.uid);if as and as.flight then r1rd_artifacts.update(as) end end end
+    end
+    if flight_ok then
+        r1rd_effects.update(dt)
+        if r1rd_optics then r1rd_optics.update(dt) end
+        if r1rd_npc then r1rd_npc.update(dt) end
+    end
+    r1_rd_beacon.update()
+    r1rd_artifacts.audio(current_remote())
+    r1rd_ui.hud_update(current_remote(),notice_text())
+end
+local function press(k,bind,disabled,flags)
+    if remote and bind~=key_bindings.kQUIT and bind~=key_bindings.kCONSOLE then
+        -- These callbacks run BEFORE the engine dispatches input to its dialog.
+        -- Leave the verdict untouched while UI owns input, including mouse clicks.
+        if not flight_input_available() then clear_input();return end
+        local allowed=not disabled and flags.ret_value~=false
+        flags.ret_value=false
+        if not allowed then return end
+        if r1rd_keys.match("menu",k) then keys={};r1rd_ui.open(current_remote());return end
+        keys[k]=true
+        if r1rd_keys.match("exit",k) then leave_camera();return end
+        for _,name in ipairs({"lock","thermal","return","follow","patrol","pickup","route_add","route_start","grip","hover","manual"}) do
+            if r1rd_keys.match(name,k) then result(command(name));return end
+        end
+        local s=current_remote()
+        if r1rd_keys.match("zoom_in",k) then s.flight.zoom=s.flight.zoom*1.25 end
+        if r1rd_keys.match("zoom_out",k) then s.flight.zoom=s.flight.zoom/1.25 end
+        return
+    end
+    if disabled or flags.ret_value==false or not actor_menu.is_hud_free() then return end
+    if bind==key_bindings.kQUIT or bind==key_bindings.kCONSOLE then keys={};return end
+    if not remote then
+        if r1rd_keys.match("menu",k) and controller() then pending_use={uid=r1rd_bind.uid(controller()),menu=true};flags.ret_value=false end
+        return
+    end
+end
+local function hold(k,bind,disabled,flags)
+    if remote and bind~=key_bindings.kQUIT and bind~=key_bindings.kCONSOLE then
+        if not flight_input_available() then clear_input();return end
+        if not disabled and flags.ret_value~=false then keys[k]=true end
+        flags.ret_value=false
+    end
+end
+local function release(k,bind,disabled,flags)
+    keys[k]=nil
+    if remote and flight_input_available() and bind~=key_bindings.kQUIT and bind~=key_bindings.kCONSOLE then flags.ret_value=false end
+end
+local function teardown()
+    local flying=active();if flying then r1rd_grip.release(flying) end
+    r1_rd_beacon.clear()
+    leave_camera();last=nil;keys={};pending_launch=nil;pending_station=nil;pending_use=nil
+    if r1rd_optics then r1rd_optics.clear() end
+    if r1rd_npc then r1rd_npc.clear() end
+    if r1rd_jammers then r1rd_jammers.clear() end
+    if r1rd_artifacts then r1rd_artifacts.clear() end
+    r1rd_effects.clear()
+    r1rd_ui.clear()
+    r1rd_inventory.reset();r1rd_compat.reset();r1rd_return.clear();r1rd_news.clear()
+end
+function test_kit()
+    if not db.actor then return end
+    for _,sec in ipairs({"r1rd_light","r1rd_advanced","r1rd_cargo","r1rd_controller","r1rd_battery","r1rd_battery_large","r1rd_camera_military","r1rd_thermal","r1rd_thermal_military","r1rd_props_lift","r1rd_props_quiet","r1rd_fw_tactical","r1rd_station"}) do alife_create_item(sec,db.actor) end
+    message("kit")
+end
+local function before_transition()
+    -- The player is leaving this simulation level. Resolve an unattended descent
+    -- analytically before the transition save; never teleport it to the player.
+    leave_camera()
+    local s,obj=active()
+    local held=s and r1rd_grip.object(s)
+    if s then r1rd_grip.release(s) end
+    if s and obj then
+        local f=s.flight;local ground=r1rd_world.ground(f.pos,obj,held)
+        if ground then
+            local _,battery=r1rd_inventory.module(s,"battery")
+            if battery then battery.wh=math.max(0,battery.wh-r1rd_logic.dist(f.pos,ground)/1.8*(f.watts or 180)/3600) end
+            r1rd_effects.clear();r1rd_world.move(obj,ground,f.yaw)
+            local shell=obj:get_physics_shell();if shell then shell:unfreeze() end
+            s.flight=nil;r1_rd_beacon.start(s);alife():set_switch_offline(obj:id(),true);log("unattended landing before level transition")
+        else f.mode="land" end
+    end
+    r1rd_state.advance_stations()
+end
+function on_game_start()
+    if installed then return end;installed=true;r1rd_keys.reload()
+    r1rd_grip.install_guard()
+    RegisterScriptCallback("save_state",r1rd_state.save)
+    RegisterScriptCallback("load_state",function(t) teardown();r1rd_state.load(t) end)
+    RegisterScriptCallback("actor_on_update",update)
+    RegisterScriptCallback("actor_on_net_destroy",teardown)
+    RegisterScriptCallback("on_before_level_changing",before_transition)
+    RegisterScriptCallback("on_before_key_press",press);RegisterScriptCallback("on_before_key_hold",hold);RegisterScriptCallback("on_before_key_release",release)
+    RegisterScriptCallback("actor_on_item_use",function(o)
+        if r1rd_logic.items[o:section()] then pending_use={uid=r1rd_bind.uid(o)} end
+    end)
+    RegisterScriptCallback("on_option_change",function() r1rd_keys.reload();keys={} end)
+    if _G.COnMouseWheel then RegisterScriptCallback("on_mouse_wheel",function(d,flags)
+        local s=current_remote()
+        if s and flight_input_available() and flags.ret_value~=false then
+            s.flight.zoom=s.flight.zoom*(d==1 and 1.15 or 1/1.15);flags.ret_value=false
+        end
+    end) end
+    if level_input and level_input.on_mouse_move then RegisterScriptCallback("on_before_mouse_move",function(x,y,disabled,flags)
+        local s=current_remote();if s and not disabled and not flags.ret_value and flight_input_available() then
+            if not s.flight.lock then s.flight.yaw=s.flight.yaw-x*.002/s.flight.zoom;s.flight.pitch=r1rd_logic.clamp(s.flight.pitch-y*.002/s.flight.zoom,-1.48,1.35) end
+            flags.ret_value=true
+        end
+    end) end
+    log("loaded; schema=1; own save namespace; no EXE modifications")
+end
+
+

@@ -1,0 +1,7 @@
+#include "common.h"
+struct v2p {float2 tc0:TEXCOORD0; float3 c0:COLOR0;};
+struct thermal_output {float4 color:SV_Target0;float4 heat:SV_Target1;};
+thermal_output main(v2p I) {
+    float warmth=saturate(I.c0.r);
+    thermal_output O;O.color=float4(warmth.xxx,1);O.heat=float4(warmth,0,0,1);return O;
+}

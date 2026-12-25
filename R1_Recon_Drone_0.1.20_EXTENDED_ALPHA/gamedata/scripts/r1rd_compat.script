@@ -1,0 +1,69 @@
+-- Capability checks, not version-name guesses. No disk writes or executable patches.
+local checked,shader_ok,shader_problem,announced=false,false,"",false
+local commands_checked,commands_ok=false,false
+local last_detail=""
+local function fail(key,detail)
+    last_detail=detail
+    return false,key
+end
+local function missing(object,names,prefix)
+    for _,name in ipairs(names) do
+        if not object or not object[name] then return prefix..name end
+    end
+end
+function detail() return last_detail end
+function reset() checked=false;shader_ok=false;shader_problem="";announced=false;last_detail="";commands_checked=false;commands_ok=false end
+function flight()
+    if not get_console_cmd or get_console_cmd(0,"renderer")~="renderer_r4" then return fail("compat_renderer","renderer_r4") end
+    local why=missing(level,{"set_cam_custom_position_direction","remove_cam_custom_position_direction","add_attachment","get_attachment","remove_attachment"},"level.")
+    if not why and not ray_pick then why="ray_pick" end
+    if not why and db.actor then why=missing(db.actor,{"add_attachment","remove_attachment","force_set_position","force_set_rotation"},"game_object.") end
+    if why then return fail("compat_api",why) end
+    return true
+end
+function platform(obj)
+    local why=missing(obj,{"force_set_position","force_set_rotation","get_physics_shell","add_attachment","remove_attachment","set_bone_visible"},"platform.")
+    if why then return fail("compat_api",why) end
+    return true
+end
+local function check_shaders()
+    if checked then return shader_ok end
+    checked=true
+    if not getFS then shader_problem="getFS";return false end
+    local fs=getFS()
+    local why=missing(fs,{"exist","update_path"},"FS.")
+    if why then shader_problem=why;return false end
+    if not io or not io.open then shader_problem="io.open";return false end
+    for _,file in ipairs({"heatvision.ps","model_env_lq.ps","ssfx_glass.ps","ssfx_glass.vs"}) do
+        local path="r3\\"..file
+        if not fs:exist("$game_shaders$",path) then shader_problem=file;return false end
+        local reader=io.open(fs:update_path("$game_shaders$",path),"rb")
+        if not reader then shader_problem=file;return false end
+        -- Only a short ownership marker; never read the shader every frame.
+        local bytes=reader:read(64) or ""
+        reader:close()
+        if not bytes:find("R1RD_UNIVERSAL_GLASS_016",1,true) then shader_problem=file;return false end
+    end
+    shader_ok=true;return true
+end
+function thermal()
+    if not commands_checked then
+        commands_checked=true
+        if get_console and get_console().get_string then
+            local c=get_console()
+            commands_ok=c:get_string("heat_vision_mode")~=nil and c:get_string("r__heatvision")~=nil
+        end
+    end
+    if not commands_ok then return fail("compat_thermal","heat_vision_mode / r__heatvision") end
+    if not check_shaders() then return fail("compat_shader",shader_problem) end
+    return true
+end
+function startup()
+    if announced then return end;announced=true
+    local ok,why=flight()
+    r1rd_core.log("compat flight="..tostring(ok)..(ok and "" or " reason="..last_detail))
+    if not ok then r1rd_core.message(why);return end
+    ok,why=thermal()
+    r1rd_core.log("compat image="..tostring(ok)..(ok and "" or " reason="..last_detail))
+    if not ok then r1rd_core.message(why) end
+end

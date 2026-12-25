@@ -1,0 +1,92 @@
+-- R1 Recon Drone 0.1.0. Pure, deterministic domain rules (Lua 5.1).
+VERSION = "0.1.20 EXTENDED"
+SCHEMA = 1
+items = {
+    r1rd_light={kind="platform",model="scout_light",mass=1.8,cost=90000,watts=180,speed=8,range=180,payload=0.7,radius=.38,hp=35,center=.195},
+    r1rd_advanced={kind="platform",model="scout_advanced",mass=3.2,cost=185000,watts=240,speed=10,range=360,payload=2,radius=.55,hp=60,center=.2925},
+    r1rd_cargo={kind="platform",model="cargo_hex",mass=6.8,cost=260000,watts=380,speed=6,range=500,payload=12,radius=.82,hp=90,center=.4095},
+    r1rd_controller={kind="controller",mass=.65,cost=32000,model="charger_box"},
+    r1rd_battery={kind="battery",capacity=80,mass=.7,cost=18000,model="battery_standard"},
+    r1rd_battery_large={kind="battery",capacity=160,mass=1.4,cost=32000,model="battery_standard"},
+    r1rd_camera={kind="camera",zoom=2,range=90,mass=.15,cost=10000},
+    r1rd_camera_military={kind="camera",zoom=8,range=200,mass=.35,cost=65000},
+    r1rd_thermal={kind="thermal",range=65,modes=2,watts=12,mass=.2,cost=110000},
+    r1rd_thermal_military={kind="thermal",range=160,modes=3,watts=18,mass=.4,cost=260000},
+    r1rd_props={kind="props",power=1,noise=1,lift=1,mass=.1,cost=3000},
+    r1rd_props_lift={kind="props",power=1.2,noise=1.55,lift=1.4,mass=.25,cost=10000},
+    r1rd_props_quiet={kind="props",power=.94,noise=.55,lift=.9,mass=.12,cost=24000},
+    r1rd_fw_recon={kind="firmware",mode="recon",mass=.02,cost=12000},
+    r1rd_fw_cargo={kind="firmware",mode="cargo",mass=.02,cost=25000},
+    r1rd_fw_tactical={kind="firmware",mode="tactical",mass=.02,cost=135000},
+    r1rd_glasses={kind="glasses",mass=.3,cost=65000},
+    r1rd_station={kind="station",watts=100,mass=7.5,cost=115000,model="solar_panel_folded"},
+    r1rd_artifact_scanner={kind="artifact",range=100,mass=.35,cost=240000,model="camera_module"},
+}
+slots={"battery","camera","thermal","props","firmware","artifact"}
+function clamp(x,a,b) return math.max(a,math.min(b,x)) end
+function copy(t)
+    if type(t)~="table" then return t end
+    local r={};for k,v in pairs(t) do r[k]=copy(v) end;return r
+end
+-- Integral of sin(pi*(hour-6)/12), clipped to 06:00..18:00, in hours.
+local day_energy=24/math.pi
+function sun_primitive(seconds)
+    local days=math.floor(seconds/86400)
+    local hour=(seconds-days*86400)/3600
+    local x=clamp(hour-6,0,12)
+    return days*day_energy+12/math.pi*(1-math.cos(math.pi*x/12))
+end
+function solar_wh(a,b,watts,exposure)
+    if b<=a then return 0 end
+    return math.max(0,(sun_primitive(b)-sun_primitive(a))*watts*clamp(exposure,0,1))
+end
+-- Equal power per connected battery, redistributing when a battery becomes full.
+-- Water filling is bounded by the station's two physical slots.
+function charge(batteries,energy)
+    local active={};for _,b in ipairs(batteries) do if b.wh<b.capacity then active[#active+1]=b end end
+    while #active>0 and energy>1e-10 do
+        local share=energy/#active;local next_active={};local used=0
+        for _,b in ipairs(active) do
+            local e=math.min(share,b.capacity-b.wh);b.wh=b.wh+e;used=used+e
+            if b.wh<b.capacity-1e-10 then next_active[#next_active+1]=b end
+        end
+        energy=energy-used;active=next_active
+    end
+    return energy
+end
+function demand(platform,props,thermal,cargo,speed)
+    return (platform.watts*(props and props.power or 1)*(1+.025*math.max(0,cargo or 0))
+        +(thermal and thermal.watts or 0))*(1+.15*clamp((speed or 0)/platform.speed,0,1))
+end
+function flight_seconds(wh,watts) return math.max(0,wh)*3600/math.max(1,watts) end
+function return_reserve(path_distance,speed,watts)
+    return (path_distance/math.max(1,speed)+35)*watts/3600*1.25
+end
+function dist(a,b) local x,y,z=a.x-b.x,a.y-b.y,a.z-b.z;return math.sqrt(x*x+y*y+z*z) end
+function point(x,y,z) return {x=x,y=y,z=z} end
+function approach_speed(distance,speed,acceleration)
+    return math.min(speed,math.sqrt(math.max(0,2*acceleration*distance))*.65)
+end
+function inertial_step(pos,velocity,target,dt,acceleration)
+    if dt<=0 then return copy(pos),copy(velocity) end
+    local desired={x=(target.x-pos.x)/dt,y=(target.y-pos.y)/dt,z=(target.z-pos.z)/dt}
+    local change=dist(velocity,desired)
+    local next_velocity=lerp(velocity,desired,change>0 and math.min(1,acceleration*dt/change) or 1)
+    return {x=pos.x+(velocity.x+next_velocity.x)*dt*.5,y=pos.y+(velocity.y+next_velocity.y)*dt*.5,z=pos.z+(velocity.z+next_velocity.z)*dt*.5},next_velocity
+end
+function lerp(a,b,t) return {x=a.x+(b.x-a.x)*t,y=a.y+(b.y-a.y)*t,z=a.z+(b.z-a.z)*t} end
+function direction(yaw,pitch) return {x=-math.sin(yaw)*math.cos(pitch),y=math.sin(pitch),z=math.cos(yaw)*math.cos(pitch)} end
+function angles(a,b)
+    local x,y,z=b.x-a.x,b.y-a.y,b.z-a.z
+    return -math.atan2(x,z),math.atan2(y,math.sqrt(x*x+z*z))
+end
+-- Gregorian days, independent of locale, OS time and daylight saving.
+function calendar_seconds(y,m,d,h,minute,s)
+    if m<=2 then y=y-1;m=m+12 end
+    local era=math.floor(y/400);local yr=y-era*400
+    local days=era*146097+yr*365+math.floor(yr/4)-math.floor(yr/100)+math.floor((153*(m-3)+2)/5)+d-1
+    return days*86400+h*3600+minute*60+s
+end
+
+
+

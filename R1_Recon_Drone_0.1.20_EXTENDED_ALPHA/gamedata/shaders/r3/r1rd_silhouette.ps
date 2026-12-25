@@ -1,0 +1,12 @@
+#include "common.h"
+struct v2p { float4 position:SV_Position; float2 tc0:TEXCOORD0; float3 c0:COLOR0; };
+float4 main(v2p I):SV_Target
+{
+    // Thin moving scan bands; most of the silhouette remains transparent.
+    float phase=I.position.y*0.28 + sin(I.position.x*0.028+timers.x*1.4)*0.8-timers.x*4.5;
+    float wave=pow(saturate(0.5+0.5*sin(phase)),6.0);
+    float shimmer=0.5+0.5*sin(I.position.x*0.042-I.position.y*0.031+timers.x*2.1);
+    float alpha=wave*(0.46+0.24*shimmer);
+    clip(alpha-0.025);
+    return float4(lerp(float3(1.0,0.30,0.04),float3(1.0,0.78,0.24),shimmer),alpha);
+}

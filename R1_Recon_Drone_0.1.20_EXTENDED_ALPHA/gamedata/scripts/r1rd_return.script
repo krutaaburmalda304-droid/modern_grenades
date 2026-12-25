@@ -1,0 +1,36 @@
+local cache=nil
+function clear() cache=nil end
+local function clear_path(s,obj,target)
+    local f=s.flight
+    local p,blocked=r1rd_world.sweep(f.pos,target,r1rd_logic.items[s.section].radius,obj,r1rd_grip.obstacle_ignore(s))
+    if blocked then return false end
+    -- Also check the load, if one is suspended below the platform.
+    local _,load_blocked=r1rd_grip.constrain(s,obj,target)
+    return not load_blocked
+end
+function target(s,obj)
+    local f=s.flight;local now=time_global()
+    local home={x=f.home.x,y=f.home.y+.9,z=f.home.z}
+    if r1rd_logic.dist(f.pos,home)<.35 then f.mode="land";clear();return end
+    if cache and cache.flight==f and now>=cache.time and now-cache.time<500
+        and r1rd_logic.dist(f.pos,cache.target)>.35 then return cache.target end
+    local wp,index
+    if clear_path(s,obj,home) then wp=home
+    else
+        local n=math.min(f.return_index or #f.path,#f.path)
+        while n>0 and r1rd_logic.dist(f.pos,f.path[n])<.35 do n=n-1 end
+        f.return_index=n
+        -- At most eight samples, ordered toward home. Never replay a loop
+        -- when a checked shortcut exists; the movement sweep stays authoritative.
+        for k=0,math.min(7,n-1) do
+            local i=n<=8 and k+1 or 1+math.floor(k*(n-1)/7)
+            if clear_path(s,obj,f.path[i]) then wp=f.path[i];index=i;break end
+        end
+        if not wp then
+            f.mode="hover";clear();r1rd_core.message("route_blocked");return
+        end
+    end
+    if index then f.return_index=index end
+    cache={flight=f,target=wp,time=now}
+    return wp
+end

@@ -1,0 +1,121 @@
+-- Registered through the stock generic scheme API. No enemy spoofing or operator reveal.
+local EVAL,ACTION=731901,731901
+local records,order,cursor,next_scan={},{},1,0
+local next_compact=0
+local installed=false
+local function aim_point(s)
+    local p=s.flight.pos;return {x=p.x,y=p.y+r1rd_logic.items[s.section].center,z=p.z}
+end
+local function record(npc)
+    local r=records[npc:id()];if r and r.name==npc:name() then return r end
+end
+function targets() return records end
+local function eligible(npc,s,drone)
+    if not r1rd_core.option("npc_fire",true) or not npc:alive() or not s or not s.flight or not drone then return false end
+    if not db.actor or not db.actor:alive() or npc:relation(db.actor)~=game_object.enemy or IsWounded(npc) then return false end
+    if npc:best_enemy() or not npc:best_weapon() then return false end
+    local a=npc:position();local b=aim_point(s);local dist=r1rd_logic.dist(a,b)
+    if dist>70 or dist<1 then return false end
+    local props=r1rd_inventory.module(s,"props");local noise=props and props.noise or 1
+    local dir=npc:direction();local dot=((b.x-a.x)*dir.x+(b.z-a.z)*dir.z)/math.max(1,dist)
+    if dist>14*noise and dot<.3 then return false end
+    return r1rd_world.visible({x=a.x,y=a.y+1.55,z=a.z},b,npc,drone)
+end
+function update(dt)
+    if time_global()<next_scan then return end;next_scan=time_global()+120
+    if time_global()>=next_compact then
+        next_compact=time_global()+5000;local compact={};local added={}
+        for _,id in ipairs(order) do if records[id] and not added[id] then compact[#compact+1]=id;added[id]=true end end
+        order=compact;cursor=1
+    end
+    local s,drone=r1rd_core.active()
+    local count=math.min(8,#order)
+    for _=1,count do
+        if cursor>#order then cursor=1 end
+        local id=order[cursor];cursor=cursor+1;local r=records[id]
+        if r then
+            local npc=level.object_by_id(id)
+            if not npc or npc:name()~=r.name then records[id]=nil
+            else
+                local ok=eligible(npc,s,drone)
+                if ok then
+                    r.seen_since=r.seen_since or time_global()
+                    local props=r1rd_inventory.module(s,"props");local delay=900/(props and props.noise or 1)
+                    r.ready=time_global()-r.seen_since>=delay;r.uid=s.uid;r.seen=time_global()
+                else r.ready=false;r.seen_since=nil;r.uid=nil end
+            end
+        end
+    end
+end
+class "drone_evaluator" (property_evaluator)
+function drone_evaluator:__init(npc,name) super(nil,name) end
+function drone_evaluator:evaluate()
+    local r=record(self.object)
+    return r and r.ready and time_global()-(r.seen or 0)<1500 and r1rd_core.option("npc_fire",true) or false
+end
+class "drone_action" (action_base)
+function drone_action:__init(npc,name) super(nil,name) end
+function drone_action:initialize()
+    action_base.initialize(self);self.object:set_desired_position();self.object:set_desired_direction()
+    self.object:clear_animations();state_mgr.set_state(self.object,"threat",nil,nil,nil,{fast_set=true})
+end
+function drone_action:execute()
+    action_base.execute(self)
+    local npc=self.object;local r=record(npc);local s=r and r.uid and r1rd_state.get(r.uid);local o=s and r1rd_bind.object(s.uid)
+    local w=npc:best_weapon()
+    -- Re-check at the execution point; a cached detection cannot authorize another shot.
+    if not r or not r.ready or not eligible(npc,s,o) then
+        if w then npc:set_item(object.idle,w) end
+        if r then r.ready=false end;return
+    end
+    local pos=r1rd_world.v(aim_point(s))
+    npc:set_mental_state(anim.danger);npc:set_body_state(move.standing);npc:set_movement_type(move.stand)
+    npc:set_sight(look.fire_point,pos)
+    if w then
+        if npc:is_body_turning() then npc:set_item(object.aim1,w)
+        else npc:set_item(object.fire1,w,1,250) end
+    end
+end
+function drone_action:finalize()
+    local npc=self.object;local w=npc:best_weapon();if w then npc:set_item(object.idle,w) end
+    npc:set_sight(look.direction,npc:direction(),0);npc:set_desired_position();npc:set_desired_direction()
+    state_mgr.set_state(npc,"idle",nil,nil,nil,{fast_set=true});action_base.finalize(self)
+end
+function setup_generic_scheme(npc,ini,scheme,section,stype,temp)
+    xr_logic.assign_storage_and_bind(npc,ini,"r1rd_drone_defense",section,temp)
+end
+function add_to_binder(npc,ini,scheme,section,storage,temp)
+    local manager=npc:motivation_action_manager();if not manager then temp.needs_configured=false;return end
+    if not records[npc:id()] then order[#order+1]=npc:id() end
+    records[npc:id()]={name=npc:name(),ready=false}
+    manager:add_evaluator(EVAL,drone_evaluator(npc,"r1rd_drone_seen"))
+    local a=drone_action(npc,"r1rd_drone_defense");temp.action=a
+    a:add_precondition(world_property(stalker_ids.property_alive,true))
+    a:add_precondition(world_property(stalker_ids.property_enemy,false))
+    a:add_precondition(world_property(stalker_ids.property_danger,false))
+    a:add_precondition(world_property(EVAL,true));a:add_effect(world_property(EVAL,false))
+    manager:add_action(ACTION,a)
+end
+function configure_actions(npc,ini,scheme,section,stype,temp)
+    if not temp.action then return end
+    temp.action:add_precondition(world_property(xr_evaluators_id.sidor_wounded_base,false))
+    temp.action:add_precondition(world_property(xr_evaluators_id.wounded_exist,false))
+    temp.action:add_precondition(world_property(xr_evaluators_id.stohe_meet_base+1,false))
+    local m=npc:motivation_action_manager()
+    for _,id in ipairs({xr_actions_id.alife,xr_actions_id.state_mgr+2}) do local a=m:action(id);if a then a:add_precondition(world_property(EVAL,false)) end end
+end
+function npc_add_precondition(action) if action then action:add_precondition(world_property(EVAL,false)) end end
+function disable_generic_scheme(npc) local r=record(npc);if r then r.ready=false;r.uid=nil end end
+function clear() for _,r in pairs(records) do r.ready=false;r.uid=nil end;next_scan=0 end
+function on_game_start()
+    if installed then return end;installed=true
+    LoadScheme("r1rd_npc","r1rd_drone_defense",modules.stype_stalker)
+    RegisterScriptCallback("npc_on_net_destroy",function(o) records[o:id()]=nil end)
+    RegisterScriptCallback("bullet_on_hit",function(section,obj,pos,dir,mtl,speed,wpn_id)
+        local uid=obj and r1rd_bind.uid(obj);local s=uid and r1rd_state.get(uid)
+        if s and r1rd_logic.items[s.section].kind=="platform" then
+            s.hp=math.max(0,s.hp-12*r1rd_logic.clamp((speed or 300)/300,.2,3))
+            if s.hp==0 and s.flight then r1rd_core.crash(s,obj) end
+        end
+    end)
+end

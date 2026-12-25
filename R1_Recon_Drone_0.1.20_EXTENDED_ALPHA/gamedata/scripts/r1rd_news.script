@@ -1,0 +1,25 @@
+local installed=false
+local recent={}
+local sending=nil
+function clear() recent={};sending=nil end
+local function install()
+    if installed then return end
+    installed=true
+    RegisterScriptCallback("on_news_received",function(view,time,caption,body)
+        -- The callback is synchronous; suppress only our own new HUD view.
+        -- The news registry entry remains available in the PDA history.
+        if sending and caption:GetText()=="R1 Recon Drone" and body:GetText()==sending then
+            view:Show(false)
+        end
+    end)
+end
+function send(key,body)
+    if not db.actor then return end
+    install()
+    local now=time_global()
+    if recent[key] and now>=recent[key] and now-recent[key]<5000 then return end
+    recent[key]=now
+    sending=body
+    db.actor:give_game_news("R1 Recon Drone",body,"ui_inGame2_Radiopomehi",0,1,0)
+    sending=nil
+end

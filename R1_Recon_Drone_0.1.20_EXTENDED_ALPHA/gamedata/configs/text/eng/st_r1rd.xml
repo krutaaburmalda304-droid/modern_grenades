@@ -1,0 +1,578 @@
+<?xml version='1.0' encoding='windows-1251'?>
+<string_table>
+  <string id="st_r1rd_ui_title">
+    <text>R1 / DRONE SYSTEM</text>
+  </string>
+  <string id="st_r1rd_ui_close">
+    <text>Close</text>
+  </string>
+  <string id="st_r1rd_ui_back">
+    <text>Back</text>
+  </string>
+  <string id="st_r1rd_ui_next">
+    <text>Next page</text>
+  </string>
+  <string id="st_r1rd_ui_previous">
+    <text>Previous page</text>
+  </string>
+  <string id="st_r1rd_ui_launch">
+    <text>Launch / connect camera</text>
+  </string>
+  <string id="st_r1rd_ui_service">
+    <text>Service and modules</text>
+  </string>
+  <string id="st_r1rd_ui_select">
+    <text>Select platform</text>
+  </string>
+  <string id="st_r1rd_ui_install">
+    <text>Install: </text>
+  </string>
+  <string id="st_r1rd_ui_remove">
+    <text>Remove: </text>
+  </string>
+  <string id="st_r1rd_ui_cargo">
+    <text>Open cargo bay</text>
+  </string>
+  <string id="st_r1rd_ui_station">
+    <text>Solar station</text>
+  </string>
+  <string id="st_r1rd_ui_deploy">
+    <text>Deploy station</text>
+  </string>
+  <string id="st_r1rd_ui_pack">
+    <text>Pack station</text>
+  </string>
+  <string id="st_r1rd_ui_insert">
+    <text>Charge: </text>
+  </string>
+  <string id="st_r1rd_ui_extract">
+    <text>Extract: </text>
+  </string>
+  <string id="st_r1rd_ui_glasses">
+    <text>Toggle glasses</text>
+  </string>
+  <string id="st_r1rd_ui_land_first">
+    <text>Land the drone first.</text>
+  </string>
+  <string id="st_r1rd_ui_no_module">
+    <text>Item does not fit this slot.</text>
+  </string>
+  <string id="st_r1rd_ui_unavailable">
+    <text>Item unavailable.</text>
+  </string>
+  <string id="st_r1rd_ui_wait">
+    <text>Storage is loading. Try again in a second.</text>
+  </string>
+  <string id="st_r1rd_ui_nearby">
+    <text>Move within 3 m.</text>
+  </string>
+  <string id="st_r1rd_ui_battery_required">
+    <text>A battery is required.</text>
+  </string>
+  <string id="st_r1rd_ui_station_full">
+    <text>Both charging slots are occupied.</text>
+  </string>
+  <string id="st_r1rd_ui_no_platform">
+    <text>Select a platform in the controller menu.</text>
+  </string>
+  <string id="st_r1rd_ui_no_battery">
+    <text>Install a charged battery.</text>
+  </string>
+  <string id="st_r1rd_ui_no_camera">
+    <text>Install a camera and propellers.</text>
+  </string>
+  <string id="st_r1rd_ui_overweight">
+    <text>Payload exceeded. Unload the cargo bay.</text>
+  </string>
+  <string id="st_r1rd_ui_blocked">
+    <text>Obstacle. Maneuver stopped.</text>
+  </string>
+  <string id="st_r1rd_ui_no_sky">
+    <text>No open sky: the station cannot charge here.</text>
+  </string>
+  <string id="st_r1rd_ui_returning">
+    <text>Battery reserve: returning to the launch point.</text>
+  </string>
+  <string id="st_r1rd_ui_lost">
+    <text>Link lost. Drone is returning.</text>
+  </string>
+  <string id="st_r1rd_ui_landed">
+    <text>Drone landed.</text>
+  </string>
+  <string id="st_r1rd_ui_locked">
+    <text>Camera locked to a surface point.</text>
+  </string>
+  <string id="st_r1rd_ui_unlocked">
+    <text>Point lock released.</text>
+  </string>
+  <string id="st_r1rd_ui_no_point">
+    <text>No surface within 300 m of the reticle.</text>
+  </string>
+  <string id="st_r1rd_ui_tactical_required">
+    <text>Tactical firmware required.</text>
+  </string>
+  <string id="st_r1rd_ui_cargo_required">
+    <text>Transport or tactical firmware required.</text>
+  </string>
+  <string id="st_r1rd_ui_controller_required">
+    <text>Carry a drone controller.</text>
+  </string>
+  <string id="st_r1rd_ui_same_level">
+    <text>Drone remains on another level.</text>
+  </string>
+  <string id="st_r1rd_ui_firmware">
+    <text>Firmware</text>
+  </string>
+  <string id="st_r1rd_ui_battery">
+    <text>Battery</text>
+  </string>
+  <string id="st_r1rd_ui_camera">
+    <text>Camera</text>
+  </string>
+  <string id="st_r1rd_ui_thermal">
+    <text>Thermal</text>
+  </string>
+  <string id="st_r1rd_ui_props">
+    <text>Propellers</text>
+  </string>
+  <string id="st_r1rd_ui_link">
+    <text>Fiber</text>
+  </string>
+  <string id="st_r1rd_ui_empty">
+    <text>not installed</text>
+  </string>
+  <string id="st_r1rd_ui_recon">
+    <text>Recon</text>
+  </string>
+  <string id="st_r1rd_ui_transport">
+    <text>Transport</text>
+  </string>
+  <string id="st_r1rd_ui_manual">
+    <text>Manual</text>
+  </string>
+  <string id="st_r1rd_ui_return">
+    <text>Return</text>
+  </string>
+  <string id="st_r1rd_ui_land">
+    <text>Landing</text>
+  </string>
+  <string id="st_r1rd_ui_follow">
+    <text>Follow</text>
+  </string>
+  <string id="st_r1rd_ui_patrol">
+    <text>Patrol</text>
+  </string>
+  <string id="st_r1rd_ui_hover">
+    <text>Hover</text>
+  </string>
+  <string id="st_r1rd_ui_flight_hud">
+    <text>BAT %d%% / ~%02d:%02d   LINK %d%%   %s\nHOME %.0f m   LOAD %.1f / %.1f kg   ZOOM %.1fx\n%s</text>
+  </string>
+  <string id="st_r1rd_ui_station_info">
+    <text>Exposure: %.0f%% / up to 100 W / slots %d of 2</text>
+  </string>
+  <string id="st_r1rd_ui_status">
+    <text>Integrity %d%% / cargo %.1f kg</text>
+  </string>
+  <string id="st_r1rd_ui_destroyed">
+    <text>Drone damaged: repair it from the controller menu.</text>
+  </string>
+  <string id="st_r1rd_ui_repair">
+    <text>Repair platform � 2500 RU</text>
+  </string>
+  <string id="st_r1rd_ui_no_money">
+    <text>Not enough money.</text>
+  </string>
+  <string id="st_r1rd_ui_help">
+    <text>F8 menu � V waypoint � N route � B land near me � G gripper � X exit</text>
+  </string>
+  <string id="st_r1rd_ui_no_drone">
+    <text>No active drone.</text>
+  </string>
+  <string id="st_r1rd_ui_own_drone">
+    <text>OWN DRONE</text>
+  </string>
+  <string id="st_r1rd_ui_stale">
+    <text>last contact</text>
+  </string>
+  <string id="st_r1rd_ui_fiber_empty">
+    <text>Fiber exhausted. Returning.</text>
+  </string>
+  <string id="st_r1rd_ui_key_conflict">
+    <text>Duplicate control keys. Check MCM.</text>
+  </string>
+  <string id="st_r1rd_ui_capability">
+    <text>Flight requires DX11 and current Modded Exes.</text>
+  </string>
+  <string id="st_r1rd_ui_kit">
+    <text>Test kit added to backpack.</text>
+  </string>
+  <string id="st_r1rd_ui_pickup">
+    <text>Approaching operator</text>
+  </string>
+  <string id="st_r1rd_ui_pickup_descent">
+    <text>Landing near operator</text>
+  </string>
+  <string id="st_r1rd_ui_route">
+    <text>Route</text>
+  </string>
+  <string id="st_r1rd_ui_routes">
+    <text>Waypoints and circular patrol...</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_pickup">
+    <text>Land near me (check landing site)</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_grip">
+    <text>Gripper: grab / release ground item</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_follow">
+    <text>Follow me / hover</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_return">
+    <text>Return to launch site</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_land">
+    <text>Descend and land here</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_manual">
+    <text>Switch to manual control</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_hover">
+    <text>Brake and hover</text>
+  </string>
+  <string id="st_r1rd_ui_cmd_patrol">
+    <text>Circular patrol / hover</text>
+  </string>
+  <string id="st_r1rd_ui_route_add">
+    <text>Add waypoint at camera reticle</text>
+  </string>
+  <string id="st_r1rd_ui_route_start">
+    <text>Start waypoint flight</text>
+  </string>
+  <string id="st_r1rd_ui_route_loop">
+    <text>Toggle route loop</text>
+  </string>
+  <string id="st_r1rd_ui_route_clear">
+    <text>Clear route</text>
+  </string>
+  <string id="st_r1rd_ui_route_info">
+    <text>Waypoints: %d / 16, loop: %s\nAltitude: current, at least 4 m above selected surface.</text>
+  </string>
+  <string id="st_r1rd_ui_loop_on">
+    <text>on</text>
+  </string>
+  <string id="st_r1rd_ui_loop_off">
+    <text>off</text>
+  </string>
+  <string id="st_r1rd_ui_route_added">
+    <text>Waypoint added.</text>
+  </string>
+  <string id="st_r1rd_ui_route_empty">
+    <text>Add a waypoint first: V or route menu.</text>
+  </string>
+  <string id="st_r1rd_ui_route_two">
+    <text>Looping requires at least two waypoints.</text>
+  </string>
+  <string id="st_r1rd_ui_route_full">
+    <text>Waypoint limit reached: 16.</text>
+  </string>
+  <string id="st_r1rd_ui_route_close">
+    <text>Waypoint is too close to the previous point.</text>
+  </string>
+  <string id="st_r1rd_ui_route_blocked">
+    <text>Path blocked. Autopilot stopped; choose another route.</text>
+  </string>
+  <string id="st_r1rd_ui_route_done">
+    <text>Route complete. Hovering.</text>
+  </string>
+  <string id="st_r1rd_ui_no_landing_site">
+    <text>No checked landing site with a clear approach near you. Bring the drone closer.</text>
+  </string>
+  <string id="st_r1rd_ui_landing_moved">
+    <text>Operator moved. Landing cancelled; issue the command again.</text>
+  </string>
+  <string id="st_r1rd_ui_landing_unsafe">
+    <text>Landing site occupied or unsafe. Landing stopped.</text>
+  </string>
+  <string id="st_r1rd_ui_grip_target">
+    <text>Aim at a loose ground item within 2.5 m of the drone.</text>
+  </string>
+  <string id="st_r1rd_ui_grip_size">
+    <text>Item is too large for the gripper.</text>
+  </string>
+  <string id="st_r1rd_ui_grip_slot">
+    <text>GRIPPER</text>
+  </string>
+  <string id="ui_mcm_r1rd">
+    <text>R1 / Drones</text>
+  </string>
+  <string id="ui_mcm_menu_r1rd">
+    <text>R1 / Drones</text>
+  </string>
+  <string id="st_r1rd_ui_installing">
+    <text>Module transfer is still in progress.</text>
+  </string>
+  <string id="st_r1rd_ui_transfer_failed">
+    <text>Transfer did not complete. Items were kept; check the bay.</text>
+  </string>
+  <string id="st_r1rd_ui_nested_container">
+    <text>Drones and stations cannot be nested. Item returned to backpack.</text>
+  </string>
+  <string id="st_r1rd_ui_load_status">
+    <text>Integrity %d%% / total weight %.2f kg\nLoad %.2f / %.2f kg (%.0f%%), cargo %.2f kg</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_menu">
+    <text>Controller menu</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_lock">
+    <text>Lock point</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_exit">
+    <text>Leave camera</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_thermal">
+    <text>Thermal mode</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_return">
+    <text>Return home</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_follow">
+    <text>Follow actor</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_patrol">
+    <text>Autopatrol</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_up">
+    <text>Ascend</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_down">
+    <text>Descend</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_forward">
+    <text>Forward</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_back">
+    <text>Back</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_left">
+    <text>Left</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_right">
+    <text>Right</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_yaw_left">
+    <text>Yaw left</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_yaw_right">
+    <text>Yaw right</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_pitch_up">
+    <text>Camera up</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_pitch_down">
+    <text>Camera down</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_zoom_in">
+    <text>Zoom in</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_zoom_out">
+    <text>Zoom out</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_pickup">
+    <text>Land near operator</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_route_add">
+    <text>Add waypoint at reticle</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_route_start">
+    <text>Fly waypoint route</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_grip">
+    <text>Grab / release ground item</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_hover">
+    <text>Brake and hover</text>
+  </string>
+  <string id="ui_mcm_r1rd_key_manual">
+    <text>Manual control</text>
+  </string>
+  <string id="ui_mcm_r1rd_jammers">
+    <text>Military jammers</text>
+  </string>
+  <string id="ui_mcm_r1rd_npc_fire">
+    <text>NPC may shoot drones</text>
+  </string>
+  <string id="ui_mcm_r1rd_test_kit">
+    <text>Give test kit</text>
+  </string>
+  <string id="ui_mcm_r1rd_range">
+    <text>Range multiplier</text>
+  </string>
+  <string id="ui_mcm_r1rd_notes">
+    <text>Flight keys apply while controlling the drone camera.</text>
+  </string>
+  <string id="st_r1rd_light">
+    <text>Luch light scout</text>
+  </string>
+  <string id="st_r1rd_light_descr">
+    <text>Platform includes a basic camera and standard propellers. Firmware, controller and battery sold separately. Configure through the controller menu.</text>
+  </string>
+  <string id="st_r1rd_advanced">
+    <text>Sokol advanced scout</text>
+  </string>
+  <string id="st_r1rd_advanced_descr">
+    <text>Platform includes a basic camera and standard propellers. Firmware, controller and battery sold separately. Configure through the controller menu.</text>
+  </string>
+  <string id="st_r1rd_cargo">
+    <text>Shmel cargo hexacopter</text>
+  </string>
+  <string id="st_r1rd_cargo_descr">
+    <text>Platform includes a basic camera and standard propellers. Firmware, controller and battery sold separately. Configure through the controller menu.</text>
+  </string>
+  <string id="st_r1rd_controller">
+    <text>Drone controller</text>
+  </string>
+  <string id="st_r1rd_controller_descr">
+    <text>Reusable controller. Assign to F1�F4. Use to open the menu; use again during flight to connect the camera.</text>
+  </string>
+  <string id="st_r1rd_battery">
+    <text>80 Wh battery</text>
+  </string>
+  <string id="st_r1rd_battery_descr">
+    <text>Replaceable 80 Wh battery. Recharge in the solar station.</text>
+  </string>
+  <string id="st_r1rd_battery_large">
+    <text>160 Wh battery</text>
+  </string>
+  <string id="st_r1rd_battery_large_descr">
+    <text>Replaceable 160 Wh battery. Higher capacity and weight.</text>
+  </string>
+  <string id="st_r1rd_camera">
+    <text>2x camera</text>
+  </string>
+  <string id="st_r1rd_camera_descr">
+    <text>Up to 2x zoom, reduced resolution. NPC detection up to 90 m.</text>
+  </string>
+  <string id="st_r1rd_camera_military">
+    <text>Military 8x camera</text>
+  </string>
+  <string id="st_r1rd_camera_military_descr">
+    <text>Up to 8x zoom, full resolution. NPC detection up to 200 m.</text>
+  </string>
+  <string id="st_r1rd_thermal">
+    <text>T-65 thermal module</text>
+  </string>
+  <string id="st_r1rd_thermal_descr">
+    <text>Separate thermal module: 65 m, white/black palettes, 12 W draw.</text>
+  </string>
+  <string id="st_r1rd_thermal_military">
+    <text>T-160 thermal module</text>
+  </string>
+  <string id="st_r1rd_thermal_military_descr">
+    <text>Separate thermal module: 160 m, white/black/color palettes, 18 W draw.</text>
+  </string>
+  <string id="st_r1rd_props">
+    <text>Standard propellers</text>
+  </string>
+  <string id="st_r1rd_props_descr">
+    <text>Baseline payload, noise and power consumption.</text>
+  </string>
+  <string id="st_r1rd_props_lift">
+    <text>Heavy lift propellers</text>
+  </string>
+  <string id="st_r1rd_props_lift_descr">
+    <text>Payload +40%, power consumption +20%. Louder.</text>
+  </string>
+  <string id="st_r1rd_props_quiet">
+    <text>Quiet propellers</text>
+  </string>
+  <string id="st_r1rd_props_quiet_descr">
+    <text>Power consumption -6%, payload -10%. Reduced audible detection.</text>
+  </string>
+  <string id="st_r1rd_fw_recon">
+    <text>Recon firmware</text>
+  </string>
+  <string id="st_r1rd_fw_recon_descr">
+    <text>Identifies factions of NPCs visible to the drone camera.</text>
+  </string>
+  <string id="st_r1rd_fw_cargo">
+    <text>Transport firmware</text>
+  </string>
+  <string id="st_r1rd_fw_cargo_descr">
+    <text>Enables following the operator and transporting cargo.</text>
+  </string>
+  <string id="st_r1rd_fw_tactical">
+    <text>Tactical firmware and glasses</text>
+  </string>
+  <string id="st_r1rd_fw_tactical_descr">
+    <text>Following, circular patrol and enemy silhouette relay. Glasses are supplied on first installation.</text>
+  </string>
+  <string id="st_r1rd_glasses">
+    <text>Tactical glasses</text>
+  </string>
+  <string id="st_r1rd_glasses_descr">
+    <text>Activate in the controller menu; no equipment slot needed. Requires tactical firmware and a drone link.</text>
+  </string>
+  <string id="st_r1rd_station">
+    <text>Solar charging station</text>
+  </string>
+  <string id="st_r1rd_station_descr">
+    <text>Folding panel with a two-battery charging box. Deploy under open sky. Game-time charging continues across levels; no generation at night. Offline clouds use an averaged model.</text>
+  </string>
+<string id="ui_mcm_r1rd_compact_hud"><text>Compact drone HUD</text></string>
+<string id="ui_mcm_r1rd_compact_hud_desc"><text>Edge instruments. Disable to use the original text panel. Applies immediately.</text></string>
+<string id="st_r1rd_ui_hud_drone"><text>DRONE</text></string>
+<string id="st_r1rd_ui_hud_camera"><text>OPTICAL</text></string>
+<string id="st_r1rd_ui_hud_white"><text>THERMAL / WHITE</text></string>
+<string id="st_r1rd_ui_hud_black"><text>THERMAL / BLACK</text></string>
+<string id="st_r1rd_ui_hud_color"><text>THERMAL / COLOR</text></string>
+<string id="st_r1rd_ui_hud_battery"><text>BAT %3.0f%%   ~%02d:%02d</text></string>
+<string id="st_r1rd_ui_hud_signal"><text>LINK %.0f%%   HOME %.0f m</text></string>
+<string id="st_r1rd_ui_hud_heading"><text>HDG %03d   PITCH %+.0f</text></string>
+<string id="st_r1rd_ui_hud_speed"><text>SPEED\n%.1f km/h\nVERT. %+.1f m/s</text></string>
+<string id="st_r1rd_ui_hud_altitude"><text>FROM TAKEOFF\n%+.1f m</text></string>
+<string id="st_r1rd_ui_hud_cargo"><text>CARGO  %.1f / %.1f kg</text></string>
+<string id="st_r1rd_ui_hud_keys"><text>%s camera | %s lock\n%s menu | %s land\n%s disconnect</text></string>
+<string id="st_r1rd_ui_hud_route"><text>WAYPOINT %d / %d</text></string>
+<string id="st_r1rd_ui_compat_renderer"><text>Drone flight unavailable: DX11 is required.</text></string>
+<string id="st_r1rd_ui_compat_api"><text>Drone flight unavailable: this engine lacks a required function.</text></string>
+<string id="st_r1rd_ui_compat_shader"><text>Drone image processing disabled: incompatible shader files.</text></string>
+<string id="st_r1rd_ui_compat_thermal"><text>Drone image processing disabled: required heat-vision commands are unavailable.</text></string>
+<string id="st_r1rd_ui_hud_speed_title"><text>SPEED / km/h</text></string>
+<string id="st_r1rd_ui_hud_alt_title"><text>TAKEOFF / m</text></string>
+<string id="st_r1rd_ui_hud_pitch_title"><text>CAMERA PITCH</text></string>
+<string id="st_r1rd_ui_hud_eta"><text>REMAINING ~%02d:%02d</text></string>
+<string id="st_r1rd_ui_hud_link"><text>LINK %.0f%%</text></string>
+<string id="st_r1rd_ui_hud_vertical"><text>VERT. %+.1f m/s</text></string>
+<string id="st_r1rd_ui_hud_home"><text>HOME / %.0f m</text></string>
+<string id="st_r1rd_ui_hud_locked"><text>POINT LOCKED</text></string>
+<string id="st_r1rd_ui_hud_scanning"><text>SCAN %d%%</text></string>
+<string id="st_r1rd_ui_hud_target_distance"><text>%.0f m</text></string>
+<string id="st_r1rd_ui_tab_flight"><text>Flight</text></string>
+<string id="st_r1rd_ui_tab_route"><text>Route</text></string>
+<string id="st_r1rd_ui_tab_modules"><text>Modules</text></string>
+<string id="st_r1rd_ui_tab_cargo"><text>Cargo</text></string>
+<string id="st_r1rd_ui_tab_service"><text>Service</text></string>
+<string id="st_r1rd_ui_empty_category"><text>No available items.</text></string>
+  <string id="st_r1rd_artifact_scanner"><text>Artifact search module</text></string>
+  <string id="st_r1rd_artifact_scanner_descr"><text>Drone research module. Detects loose artifacts of any type or value within 100 m and reveals hidden artifacts within 32 m. The circular indicator pulses toward the nearest artifact, with distance at its center. Detector beeps accelerate on approach; disable them in MCM. G grip permits overload; cargo mass increases battery consumption and reduces acceleration.</text></string>
+<string id="st_r1rd_ui_artifact"><text>Artifact finder</text></string>\n<string id="st_r1rd_ui_artifact_found"><text>ARTIFACT: %.0f m / %s</text></string>\n<string id="st_r1rd_ui_artifact_search"><text>ARTIFACT: searching</text></string>\n<string id="st_r1rd_ui_artifact_left"><text>left</text></string>\n<string id="st_r1rd_ui_artifact_right"><text>right</text></string>\n<string id="st_r1rd_ui_artifact_ahead"><text>ahead</text></string>\n<string id="st_r1rd_ui_artifact_receiver"><text>ARTIFACTS / 100 m</text></string>
+<string id="st_r1rd_ui_artifact_height"><text>Alt.</text></string>
+<string id="st_r1rd_ui_artifact_contacts"><text>Contacts: %d  /  reveal: 32 m</text></string>
+<string id="st_r1rd_ui_artifact_api"><text>Artifact reveal unavailable: Modded Exes API required.</text></string>
+<string id="st_r1rd_ui_artifact_dir_1"><text>ahead</text></string>
+<string id="st_r1rd_ui_artifact_dir_2"><text>ahead left</text></string>
+<string id="st_r1rd_ui_artifact_dir_3"><text>left</text></string>
+<string id="st_r1rd_ui_artifact_dir_4"><text>behind left</text></string>
+<string id="st_r1rd_ui_artifact_dir_5"><text>behind</text></string>
+<string id="st_r1rd_ui_artifact_dir_6"><text>behind right</text></string>
+<string id="st_r1rd_ui_artifact_dir_7"><text>right</text></string>
+<string id="st_r1rd_ui_artifact_dir_8"><text>ahead right</text></string>
+<string id="ui_mcm_r1rd_artifact_beep"><text>Artifact detector beeps</text></string>
+<string id="st_r1rd_ui_artifact_receiver_title"><text>ARTIFACTS</text></string>
+<string id="st_r1rd_ui_artifact_distance"><text>%.1f m</text></string>
+<string id="st_r1rd_ui_artifact_count_short"><text>Contacts: %d</text></string>
+<string id="st_r1rd_ui_artifact_search_short"><text>Searching / 100 m</text></string>
+<string id="ui_mcm_r1rd_recovery_beep"><text>Recovery beacon after landing or crash</text></string>
+</string_table>
+

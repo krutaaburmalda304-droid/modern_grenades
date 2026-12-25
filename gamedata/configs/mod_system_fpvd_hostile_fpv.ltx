@@ -1,0 +1,41 @@
+; Optional FPV Drone Hostile Monolith FPV module.
+[fpvd_monolith_fpv_world]:fpvd_fpv_world
+; Explicit class keeps this section valid even when the base config is loaded by a different mod priority.
+class                                    = O_PHYS_S
+remove_time                              = 60
+visual                                   = dynamics\fpvd\fpv_drone_monolith.ogf
+mass                                     = 5.0
+can_take                                 = false
+
+[fpvd_monolith_fpv_blast]:explosive_fuelcan,ied_new
+; Explicit explosive class avoids inheritance lookup failures in the optional module.
+class                                    = II_EXPLO
+slot                                     = 3
+immunities_sect                          = explosive_explosive_grenade_immunities_sect
+inv_name                                 = st_fpvd_trade_drone_ied
+inv_name_short                           = st_fpvd_trade_drone_ied
+description                              = st_fpvd_trade_drone_ied_descr
+can_take                                 = false
+cost                                     = 0
+inv_weight                               = 0
+
+[fpvd_chuyka_3]:tch_junk
+class                                    = II_ATTCH
+kind                                     = i_tool
+visual                                   = dynamics\devices\dev_datchik_2\dev_datchik_2.ogf
+inv_name                                 = st_fpvd_chuyka_3
+inv_name_short                           = st_fpvd_chuyka_3
+description                              = st_fpvd_chuyka_3_descr
+icons_texture                            = ui\ui_fpvd_chuyka3
+inv_grid_x                               = 0
+inv_grid_y                               = 0
+inv_grid_width                           = 2
+inv_grid_height                          = 1
+cost                                     = 42000
+inv_weight                               = 0.75
+tier                                     = 3
+can_take                                 = true
+can_trade                                = true
+use1_functor                             = fpvd_monolith_fpv.chuyka_mode_menu
+use1_action_functor                      = fpvd_monolith_fpv.chuyka_mode_toggle
+use1_allow_db                            = true

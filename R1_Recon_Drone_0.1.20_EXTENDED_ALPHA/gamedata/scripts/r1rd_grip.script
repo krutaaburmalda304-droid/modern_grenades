@@ -1,0 +1,118 @@
+local wrapped=false
+function object(s)
+    local ref=s.flight and s.flight.grip
+    local obj=ref and r1rd_inventory.resolve(ref)
+    return obj and not obj:parent() and obj or nil
+end
+function mass(s) local o=object(s);return o and o:weight() or 0 end
+function obstacle_ignore(s)
+    local held=object(s);if held then return held end
+    local f=s.flight
+    if not f or (f.mode~="pickup_descent" and f.mode~="land") then return nil end
+    local o=f.landing_load and r1rd_inventory.resolve(f.landing_load)
+    return o and not o:parent() and r1rd_logic.dist(f.pos,o:position())<2 and o or nil
+end
+function release(s,ground_contact)
+    local f=s.flight;if not f or not f.grip then return end
+    local o=object(s)
+    if o then
+        -- A held item is forced online before releasing it. Sending it offline
+        -- here leaves the physics shell asleep and makes the next G ray miss it.
+        local a=alife();if a and a.set_switch_offline then
+            a:set_switch_offline(o:id(),true)
+            if a.set_switch_online then a:set_switch_online(o:id(),true);a:set_switch_offline(o:id(),false) end
+        end
+        local shell=o:get_physics_shell()
+        if shell then
+            shell:unfreeze()
+            if o.force_set_position then o:force_set_position(o:position(),true) end
+            shell:set_linear_vel(r1rd_world.v(f.velocity or {x=0,y=0,z=0}))
+            if shell.set_angular_vel then shell:set_angular_vel(r1rd_world.v({x=0,y=0,z=0})) end
+        end
+    end
+    -- The load is now on the ground. Do not mistake our own deposited item
+    -- for terrain or a new obstacle during the last centimetres of descent.
+    f.landing_load=ground_contact and o and r1rd_inventory.ref(o) or nil
+    f.grip=nil;s.revision=(s.revision or 0)+1
+end
+function command(s)
+    local f=s.flight;if f.grip then release(s);return true end
+    local drone=r1rd_bind.object(s.uid);local origin=r1rd_core.camera_pos(s)
+    local direction=r1rd_logic.direction(f.yaw,f.pitch)
+    local length,o=r1rd_world.ray(origin,direction,2.5,drone)
+    if not o or not o:is_inventory_item() then
+        -- Thin ground items are difficult to hit with a single pixel. Allow
+        -- 25 cm reticle tolerance, while retaining distance and LOS checks.
+        local nearest=math.huge;local count=0
+        level.iterate_nearest(r1rd_world.v(origin),2.5,function(candidate)
+            count=count+1;if count>64 then return true end
+            if candidate:id()==drone:id() or candidate:parent() or not candidate:is_inventory_item() then return false end
+            local p=candidate:position();local dx,dy,dz=p.x-origin.x,p.y-origin.y,p.z-origin.z
+            local along=dx*direction.x+dy*direction.y+dz*direction.z
+            local off=dx*dx+dy*dy+dz*dz-along*along
+            if along>0 and along<=math.min(2.5,length+.18) and off<.25*.25 and off<nearest and r1rd_world.visible(origin,p,drone,candidate) then
+                o=candidate;nearest=off
+            end
+            return false
+        end)
+    end
+    if not o or o:parent() or not o:is_inventory_item() or o:id()==drone:id() then return false,"grip_target" end
+    local d=r1rd_logic.items[o:section()]
+    if d and (d.kind=="platform" or d.kind=="station") then return false,"grip_target" end
+    if r1rd_logic.dist(f.pos,o:position())>2.5 then return false,"grip_target" end
+    local support_origin=r1rd_world.p(o:position());support_origin.y=support_origin.y+.3
+    local support_distance,_,_,supported=r1rd_world.ray(support_origin,{x=0,y=-1,z=0},1.4,o,drone)
+    if not supported or support_distance>.75 then return false,"grip_target" end
+    local props=r1rd_inventory.module(s,"props");local def=r1rd_logic.items[s.section]
+    local artifact=r1rd_artifacts and r1rd_artifacts.is_artifact(o) and r1rd_artifacts.enabled(s)
+    local overloaded=r1rd_inventory.mass(s)+o:weight()>def.payload*(props and props.lift or 1)+2
+    if overloaded and not artifact then return false,"overweight" end
+    local box=o:bounding_box(false)
+    local width=math.max(box.max.x-box.min.x,box.max.z-box.min.z)
+    local height=box.max.y-box.min.y
+    if width>1.5 or height>1.2 then return false,"grip_size" end
+    if not r1rd_world.freeze(o) then return false,"grip_target" end
+    f.grip=r1rd_inventory.ref(o);f.grip.artifact=artifact or nil;f.grip.grenade=string.sub(o:section(),1,8)=="grenade_";f.grip.offset=.5+box.max.y;f.grip.radius=math.max(.05,width*.5,height*.5)
+    f.grip.center_y=(box.min.y+box.max.y)*.5
+    -- Preserve the same physical object, condition, ammo and story data.
+    alife():set_switch_online(o:id(),true);alife():set_switch_offline(o:id(),false)
+    s.revision=(s.revision or 0)+1;return true
+end
+local function target(s,pos)
+    return {x=pos.x,y=pos.y-s.flight.grip.offset,z=pos.z}
+end
+function constrain(s,drone,pos)
+    local f=s.flight;if not f.grip then return pos,false end
+    local o=object(s)
+    if not o then f.grip=nil;return pos,false end
+    local destination=target(s,pos)
+    local center=r1rd_world.p(o:position());center.y=center.y+(f.grip.center_y or 0)
+    destination.y=destination.y+(f.grip.center_y or 0)
+    local _,blocked=r1rd_world.sweep(center,destination,f.grip.radius,o,drone)
+    if blocked then
+        if f.mode=="pickup_descent" or f.mode=="land" then release(s,true);return pos,false end
+        return r1rd_logic.copy(f.pos),true
+    end
+    return pos,false
+end
+function update(s)
+    local f=s.flight;if not f.grip then return end
+    local o=object(s)
+    if not o then f.grip=nil;return end
+    r1rd_world.freeze(o);r1rd_world.move(o,target(s,f.pos),f.yaw)
+end
+function install_guard()
+    if wrapped then return end
+    local original=bind_stalker_ext.actor_on_item_before_pickup
+    assert(type(original)=="function","R1RD requires the Anomaly pickup gate")
+    bind_stalker_ext.actor_on_item_before_pickup=function(item,...)
+        -- The engine polls the physical Use key during multi-pickup even after
+        -- on_before_key_press consumed it. Reject at its final pickup gate.
+        -- Do not alter the stock callback's reusable flags table.
+        if r1rd_core.current_remote() then return false end
+        local s=r1rd_core.active();local held=s and object(s)
+        if held and item and held:id()==item:id() then return false end
+        return original(item,...)
+    end
+    wrapped=true
+end

@@ -1,0 +1,15 @@
+function on_mcm_load()
+    local t={id="r1rd",sh=true,gr={
+        {id="notes",type="desc",text="ui_mcm_r1rd_notes"},
+        {id="jammers",type="check",val=1,def=false},
+        {id="npc_fire",type="check",val=1,def=true},
+        {id="recovery_beep",type="check",val=1,def=true},
+        {id="artifact_beep",type="check",val=1,def=true},
+        {id="compact_hud",type="check",val=1,def=true},
+        {id="range",type="track",val=2,min=.5,max=1.5,step=.1,def=1},
+        {id="test_kit",type="button",functor={function() r1rd_core.test_kit() end}}
+    }}
+    for _,d in ipairs(r1rd_keys.definitions) do t.gr[#t.gr+1]={id="key_"..d[1],type="key_bind",val=2,def=DIK_keys[d[2]]} end
+    return t
+end
+

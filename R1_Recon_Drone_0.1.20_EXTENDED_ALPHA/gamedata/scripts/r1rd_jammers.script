@@ -1,0 +1,4 @@
+-- Retained compatibility module. World jammer emitters are disabled in 0.1.12.
+function update() end
+function interference(pos) return 0 end
+function clear() end
