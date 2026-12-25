@@ -1,0 +1,75 @@
+-- FPV drone physical hit bridge (release resilience fix).
+--
+-- Keeps the stock bind_physic_object binder intact and wraps only its hit method.
+-- The wrapper is checked every actor update so another addon replacing
+-- generic_physics_binder.hit_callback after game start cannot silently make FPV
+-- drones immune again. Standard RegisterScriptCallback handlers remain the
+-- primary path; this bridge is a compatibility fallback.
+
+local installed_wrapper = nil
+
+local WORLD_SECTIONS = {
+    ["fpvd_fpv_world"] = true,
+    ["fpvd_fpv_world_thermal"] = true,
+    ["fpvd_fpv_world_ied"] = true,
+    ["fpvd_fpv_world_ied_rpg"] = true,
+}
+
+local HOSTILE_WORLD_SECTION = "fpvd_monolith_fpv_world"
+
+local function route_hit(chassis, amount, local_direction, who, bone_index)
+    if not chassis then return end
+
+    local ok, section = pcall(function() return chassis:section() end)
+    if not ok then return end
+
+    if WORLD_SECTIONS[section] then
+        if fpvd_fpv and fpvd_fpv.on_world_hit then
+            fpvd_fpv.on_world_hit(chassis, amount, local_direction, who, bone_index)
+        end
+    elseif section == HOSTILE_WORLD_SECTION then
+        if fpvd_monolith_fpv and fpvd_monolith_fpv.on_world_hit then
+            fpvd_monolith_fpv.on_world_hit(chassis, amount, local_direction, who, bone_index)
+        end
+    end
+end
+
+local function install()
+    if not bind_physic_object or not bind_physic_object.generic_physics_binder then return false end
+
+    local cls = bind_physic_object.generic_physics_binder
+    local current = cls.hit_callback
+    if not current then return false end
+    if installed_wrapper and current == installed_wrapper then return true end
+
+    -- Capture the method that is active right now. This safely chains stock
+    -- Anomaly and addon wrappers instead of replacing them.
+    local previous = current
+    local wrapper
+    wrapper = function(self, obj, amount, local_direction, who, bone_index)
+        previous(self, obj, amount, local_direction, who, bone_index)
+
+        local chassis = self and self.object or obj
+        route_hit(chassis, amount, local_direction, who, bone_index)
+    end
+
+    cls.hit_callback = wrapper
+    installed_wrapper = wrapper
+    return true
+end
+
+local function actor_update()
+    if not bind_physic_object or not bind_physic_object.generic_physics_binder then return end
+    local cls = bind_physic_object.generic_physics_binder
+
+    -- Re-wrap only if our bridge is missing. This covers late-loading compatibility
+    -- patches without stacking a new wrapper every frame.
+    if not installed_wrapper or cls.hit_callback ~= installed_wrapper then
+        install()
+    end
+end
+
+function on_game_start()
+    install()
+    RegisterScriptCallback("actor_on_update", actor_update)
+end

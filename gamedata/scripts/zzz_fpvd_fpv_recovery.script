@@ -1,0 +1,133 @@
+-- FPV drone recovery helper.
+-- Keeps dropped inventory drones and disconnected physical drones recoverable
+-- without depending on optional placement integrations.
+
+local WORLD_TO_ITEM = {
+    ["fpvd_fpv_world"] = "fpvd_trade_drone",
+    ["fpvd_fpv_world_thermal"] = "fpvd_trade_drone_thermal",
+    ["fpvd_fpv_world_ied"] = "fpvd_trade_drone_ied",
+    ["fpvd_fpv_world_ied_rpg"] = "fpvd_trade_drone_ied_rpg",
+}
+local INVENTORY_DRONES = {
+    ["fpvd_trade_drone"] = true,
+    ["fpvd_trade_drone_thermal"] = true,
+    ["fpvd_trade_drone_ied"] = true,
+    ["fpvd_trade_drone_ied_rpg"] = true,
+}
+local PICKUP_GUARD_MS = 5000
+local pickup_guard = {}
+
+local function clamp01(v)
+    return math.max(0.0, math.min(1.0, tonumber(v) or 1.0))
+end
+
+local function create_drone_item(section, condition)
+    if not db.actor then return nil end
+    local cond = clamp01(condition)
+    local se = alife_create_item(section, db.actor, {cond = cond})
+    if se and se.id and CreateTimeEvent then
+        local id = se.id
+        CreateTimeEvent("fpvd_fpv_condition", tostring(id), 0.05, function()
+            local item = level.object_by_id(id)
+            if item then
+                pcall(function() item:set_condition(cond) end)
+                return true
+            end
+            if not alife():object(id) then return true end
+            return false
+        end)
+    end
+    return se
+end
+
+local function guarded(id)
+    if not id then return true end
+    local now = time_global()
+    local last = pickup_guard[id]
+    if last and now - last < PICKUP_GUARD_MS then return true end
+    pickup_guard[id] = now
+    return false
+end
+
+local function is_ground_inventory_drone(obj)
+    if not obj or not INVENTORY_DRONES[obj:section()] then return false end
+    local ok, parent = pcall(function() return obj:parent() end)
+    return not (ok and parent)
+end
+
+local function is_recoverable_world_drone(obj)
+    if not obj or not WORLD_TO_ITEM[obj:section()] then return false end
+    if fpvd_fpv and fpvd_fpv.is_active_world_object and
+       fpvd_fpv.is_active_world_object(obj:id()) then
+        return false
+    end
+    return true
+end
+
+local function recover_world_drone(obj)
+    if not is_recoverable_world_drone(obj) or not db.actor then return false end
+    if obj:position():distance_to(db.actor:position()) > 4.5 then return false end
+
+    local id = obj:id()
+    if guarded(id) then return false end
+
+    local condition = 1.0
+    if fpvd_fpv and fpvd_fpv.get_world_condition then
+        local ok, value = pcall(function() return fpvd_fpv.get_world_condition(obj) end)
+        if ok and value then condition = value end
+    end
+    if not create_drone_item(WORLD_TO_ITEM[obj:section()], condition) then return false end
+    if fpvd_fpv and fpvd_fpv.clear_player_drone_marker then
+        pcall(function() fpvd_fpv.clear_player_drone_marker(id) end)
+    end
+    if fpvd_fpv and fpvd_fpv.forget_world_object then
+        fpvd_fpv.forget_world_object(id)
+    end
+    alife_release(obj)
+    if actor_menu and actor_menu.set_msg then
+        actor_menu.set_msg(1, "FPV drone recovered.")
+    end
+    return true
+end
+
+local function pickup_drone_under_crosshair()
+    if not db.actor or not db.actor:alive() then return end
+    if Check_UI and Check_UI() then return end
+
+    local target = level.get_target_obj and level.get_target_obj() or nil
+    if target and level.get_target_dist and level.get_target_dist() <= 4.0 then
+        if is_ground_inventory_drone(target) then
+            pcall(function() db.actor:take_item(target) end)
+            return
+        end
+        if is_recoverable_world_drone(target) then
+            recover_world_drone(target)
+            return
+        end
+    end
+end
+
+local function on_physic_use(obj, who)
+    if db.actor and who and who:id() == db.actor:id() then
+        recover_world_drone(obj)
+    end
+end
+
+local function on_key_press(dik)
+    if dik_to_bind(dik) ~= key_bindings.kUSE then return end
+    if Check_UI and Check_UI() then return end
+    pickup_drone_under_crosshair()
+end
+
+local function actor_update()
+    local now = time_global()
+    for id, stamped in pairs(pickup_guard) do
+        if now - stamped > PICKUP_GUARD_MS then pickup_guard[id] = nil end
+    end
+end
+
+function on_game_start()
+    RegisterScriptCallback("on_key_press", on_key_press)
+    RegisterScriptCallback("actor_on_update", actor_update)
+    RegisterScriptCallback("physic_object_on_use_callback", on_physic_use)
+end

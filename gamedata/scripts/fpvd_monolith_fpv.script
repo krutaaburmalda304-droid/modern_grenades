@@ -1,0 +1,2462 @@
+-- FPV Drone HUD Update 2026.9.25.1: hostile Monolith drones and Chuyka receiver.
+-- Spawns a real physic_object near online Monolith stalkers and drives it as
+-- a frozen-shell kinematic hitbox. The FPV hit bridge handles bullet damage, so the
+-- player can shoot the drone down before it reaches detonation distance.
+
+local enable_debug = false -- Release build: enable manually only for troubleshooting
+
+local HOSTILE_SECTION = "fpvd_monolith_fpv_world"
+
+-- Hostile FPVs are disabled on underground/interior levels.
+-- level.name() values used by vanilla Anomaly 1.5.x.
+local UNDERGROUND_LEVELS = {
+    l03u_agr_underground = true,
+    l04u_labx18 = true,
+    l08u_brainlab = true,
+    l10u_bunker = true,
+    l12u_sarcofag = true,
+    l12u_control_monolith = true,
+    l13u_warlab = true,
+    jupiter_underground = true,
+    labx8 = true,
+}
+
+function hostile_fpv_level_allowed()
+    if not level or not level.name then return true end
+    local ok, lname = pcall(level.name)
+    if not ok or not lname then return true end
+    return not UNDERGROUND_LEVELS[string.lower(tostring(lname))]
+end
+local BLAST_SECTION = "fpvd_monolith_fpv_blast"
+local MOTOR_SOUND = "fpvd\\fpv_motor_move"
+local START_SOUND = "fpvd\\fpv_startup"
+local SHUTDOWN_SOUND = "fpvd\\fpv_shutdown"
+local CHUYKA_SECTION = "fpvd_chuyka_3"
+local CHUYKA_BEEP_SOUND = "fpvd\\chuyka_beep"
+-- Compatibility aliases for older player-only FPV Drone installs.  The
+-- hostile module uses dedicated names when present, but remains audible when
+-- the older shared sound files are the ones active in the profile.
+local SOUND_FALLBACK = {
+    [MOTOR_SOUND] = "fpvd\\fpv_rotor",
+    [START_SOUND] = "fpvd\\drone_dispatch",
+    [SHUTDOWN_SOUND] = "fpvd\\drone_dispatch",
+}
+
+
+local MAX_ACTIVE = 1
+local DETONATE_RANGE = 1.80
+local ARM_DELAY_MS = 2000
+local MAX_LIFETIME_MS = 90000 -- A single threat gets one bounded attack window.
+local DESTROYED_DESPAWN_MS = 20000 -- Hostile wreckage is never recoverable; remove it after 20s
+local SPAWN_CLEARANCE = 2.8        -- Minimum chassis height above resolved terrain
+local SPAWN_GROUND_PROBE_UP = 14.0
+local SPAWN_GROUND_PROBE_RANGE = 40.0
+local ACTIVE_GROUND_CLEARANCE = 1.35
+local ACTIVE_GROUND_PROBE_UP = 4.0
+local ACTIVE_GROUND_PROBE_RANGE = 24.0
+local MAX_CHASE_RANGE = 320.0
+local TARGET_ACQUIRE_RANGE = 180.0 -- Keep hostile flights local to the encounter.
+local TARGET_SCAN_MS = 800         -- Full combat scan is rate limited per drone
+local TARGET_LOST_SCAN_MS = 300
+local TARGET_IDLE_SCAN_MS = 1200
+local TARGET_LOCK_MS = 3500
+local TARGET_SWITCH_RATIO = 1.35
+local NO_TARGET_TIMEOUT_MS = 30000
+local TARGET_SCORE = {
+    operator_enemy = 90,
+    attacking_monolith = 48,
+    stalker = 20,
+    mutant = 16,
+    actor = 22,
+    visible = 16,
+    distance = 0.18,
+    shared_target = 18,
+}
+local LAUNCH_STABILIZE_MS = 550
+local LAUNCH_DURATION_MS = 2000 -- Audible/visible launch gives the player time to react.
+local LAUNCH_AWAY_DISTANCE = 2.2
+local APPROACH_PREDICT_MAX = 0.8
+local ATTACK_PREDICT_MAX = 0.45
+local ATTACK_RUN_DISTANCE = 10.0
+local ATTACK_RUN_MAX_MS = 4200
+local ATTACK_CLOSE_DISTANCE = 5.0
+local ATTACK_MISS_DISTANCE = 1.1
+local REPOSITION_MS = 1300
+local REPOSITION_AWAY = 6.0
+local REPOSITION_SIDE = 4.0
+local TARGET_MEMORY_MS = 6500
+local AVOID_COMMIT_MS = 750
+local AVOID_PROBE_RANGE = 5.0
+local MIN_WALL_MARGIN = 0.22
+local NAVIGATION_SLOWDOWN_CLEARANCE = 1.15
+local PREFERRED_GROUND_CLEARANCE = 3.2
+local MAX_COMBAT_GROUND_CLEARANCE = 5.5
+local MAX_CLIMB_RATE = 3.5
+local MAX_DESCEND_RATE = 2.8
+local STUCK_TIMEOUT_MS = 10000
+
+local SPAWN_SOURCE_MIN = 24.0
+local SPAWN_SOURCE_MAX = 105.0
+local SPAWN_CHECK_MS = 30000
+
+-- Hostile FPVs use deterministic script-side hull damage. X-Ray physics props
+-- receive bullet impulse but do not have useful destructible health on their own.
+local HOSTILE_DRONE_HP = 1.0
+local HOSTILE_HIT_DAMAGE_SCALE = 0.45
+local HOSTILE_HIT_MIN_DAMAGE = 0.25
+
+-- УЛУЧШЕННАЯ ПРОВЕРКА СПАВНА через Demonized Geometry Ray
+local function is_spawn_point_clear(pos, ignore_obj)
+    -- Если мода с geometry_ray нет, возвращаем true (фоллбэк на старую логику)
+    if not geometry_ray then return true end
+
+    local directions = {
+        {1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0},
+        {0, 0, 1}, {0, 0, -1}
+    }
+
+    for _, dir in ipairs(directions) do
+        local ray = geometry_ray({
+            contact_range = 0.4,          -- Если геометрия ближе 40 см, считаем, что застряли
+            flags = 1 + 2 + 4,            -- Objects + Statics + Shapes
+            ignore_object = ignore_obj
+        })
+        local res = ray:get(pos, vector():set(dir[1], dir[2], dir[3]))
+        if res and res.in_contact then
+            return false -- Точка занята геометрией, спавнить нельзя
+        end
+    end
+    return true
+end
+
+local function clamp(v, lo, hi)
+    return math.max(lo, math.min(hi, v))
+end
+
+-- Resolve the hostile FPV spawn height against actual level geometry instead of
+-- trusting the NPC's ALife/navmesh Y coordinate. On slopes and some smart-terrain
+-- vertices that coordinate can sit below the rendered terrain, causing the spawned
+-- physics prop to appear underground.
+local function resolved_spawn_position(source)
+    -- source:position().y is an ALife/navmesh coordinate and is not guaranteed to
+    -- match the rendered terrain. Prefer the online skeleton head, which is a real
+    -- visual-world position, then lift the drone clear of the operator.
+    local base = nil
+    local ok_head, head = pcall(function() return source:bone_position("bip01_head") end)
+    if ok_head and head then
+        base = vector():set(head)
+    else
+        base = vector():set(source:position())
+        base.y = base.y + 1.6
+    end
+
+    local sp = vector():set(base)
+    sp.y = base.y + 1.2
+
+    if not ray_pick then return sp end
+
+    local ray = ray_pick()
+    local origin = vector():set(base)
+    origin.y = origin.y + SPAWN_GROUND_PROBE_UP
+    ray:set_flags(3) -- objects + static level geometry
+    ray:set_position(origin)
+    ray:set_direction(vector():set(0, -1, 0))
+    ray:set_range(SPAWN_GROUND_PROBE_RANGE)
+    pcall(function() ray:set_ignore_object(source) end)
+
+    local ok, has_hit = pcall(function() return ray:query() end)
+    if ok and has_hit then
+        local dist = ray:get_distance()
+        if dist and dist > 0 and dist < SPAWN_GROUND_PROBE_RANGE then
+            local ground_y = origin.y - dist
+            sp.y = math.max(sp.y, ground_y + SPAWN_CLEARANCE)
+        end
+    end
+    return sp
+end
+
+-- Hostile FPVs are script-driven, not free rigid bodies. Keep their shell frozen
+-- so gravity and bullet impulse cannot drag the chassis below the level between
+-- Lua updates. A frozen X-Ray physic_object is still ray-hit/callback capable;
+-- the player FPV already relies on the same behavior during its startup phase.
+local function pin_hostile_shell(world, pos)
+    if not world or not pos then return false end
+    return pcall(function()
+        world:force_set_position(pos, true)
+        local shell = world:get_physics_shell()
+        if shell then shell:freeze() end
+    end)
+end
+
+local function enforce_ground_clearance(d, world, pos, clearance)
+    if not pos or not ray_pick then return pos, nil end
+    local ray = d and d.ground_ray or ray_pick()
+    if not ray then return pos, nil end
+    -- A floor must be static geometry, not the chased NPC or another drone.
+    ray:set_flags(2)
+    ray:set_direction(vector():set(0, -1, 0))
+    if world then pcall(function() ray:set_ignore_object(world) end) end
+    local origin = vector():set(pos)
+    ray:set_position(origin)
+    ray:set_range(96)
+    local ok, hit = pcall(function() return ray:query() end)
+    local floor_y = nil
+    if ok and hit then
+        local distance = ray:get_distance()
+        if distance and distance >= 0 and distance < 96 then
+            floor_y = origin.y - distance
+        end
+    end
+
+    -- Check the local AI graph periodically as an underground detector. Its Y
+    -- is NOT used as the floor: re-probe actual geometry from above that point.
+    -- This also detects a lower collision layer underneath Limansk's landscape.
+    if d and level and level.vertex_id and level.vertex_position then
+        local now = time_global()
+        if now >= (d.next_floor_graph_at or 0) then
+            d.next_floor_graph_at = now + 500
+            d.floor_graph_pos = nil
+            pcall(function()
+                local id = level.vertex_id(pos)
+                if id and id >= 0 and id < 4294967295 then
+                    d.floor_graph_pos = vector():set(level.vertex_position(id))
+                end
+            end)
+        end
+    end
+    local graph = d and d.floor_graph_pos
+    local below_graph = graph and
+        (graph.x-pos.x)^2 + (graph.z-pos.z)^2 <= 4 and graph.y > pos.y + 0.5
+
+    if not floor_y or below_graph then
+        -- A downward ray starting below a one-sided hill sees no floor, or a
+        -- lower layer. Start above the local landscape, not below its underside.
+        origin.y = math.max(pos.y + 32, graph and graph.y + 8 or pos.y + 32)
+        if d and d.spawn_position then origin.y = math.max(origin.y, d.spawn_position.y + 8) end
+        ray:set_position(origin)
+        local range = math.max(128, origin.y - pos.y + 32)
+        ray:set_range(range)
+        local recovered, found = pcall(function() return ray:query() end)
+        if not recovered or not found then return pos, nil end
+        local distance = ray:get_distance()
+        if not distance or distance < 0 or distance >= range then return pos, nil end
+        floor_y = origin.y - distance
+        -- Never accept a lower layer as recovery for a locally buried drone.
+        if below_graph and floor_y < graph.y - 1 then return pos, nil end
+    end
+    if not floor_y then return pos, nil end
+    local min_y = floor_y + (clearance or ACTIVE_GROUND_CLEARANCE)
+    if pos.y < min_y then pos.y = min_y end
+    if d then d.ground_y = floor_y end
+    return pos, min_y
+end
+
+-- Read these values directly from MCM every time the spawner needs them.
+-- There is deliberately no hidden spawn chance or operator cooldown: the two
+-- visible MCM controls are authoritative.
+local function mcm_number(id, fallback, lo, hi)
+    if ui_mcm and ui_mcm.get then
+        local ok, value = pcall(function() return ui_mcm.get("fpvd_fpv/" .. id) end)
+        value = ok and tonumber(value) or nil
+        if value ~= nil then return clamp(value, lo, hi) end
+    end
+    return fallback
+end
+
+function hostile_max_active()
+    return math.floor(mcm_number("monolith_max_drones", MAX_ACTIVE, 0, 4) + 0.5)
+end
+
+function hostile_spawn_interval_ms()
+    return math.floor(mcm_number("monolith_spawn_interval", SPAWN_CHECK_MS / 1000, 10, 120) * 1000 + 0.5)
+end
+
+local CHASE_SPEED = 11.0
+local FINAL_SPEED = 8.0
+local LOST_TARGET_SPEED = 10.0
+local VELOCITY_RESPONSE = 5.0
+local MAX_ACCEL = 30.0
+local GRAVITY = 9.81
+local FORCE_REFRESH_MS = 20
+local FORCE_DURATION_MS = 42
+local VELOCITY_SAMPLE_MS = 45
+local MOTOR_VOLUME_NEAR = 1.25
+local MOTOR_VOLUME_FAR = 3.00
+local MOTOR_RANGE_BOOST_START = 18.0
+local MOTOR_RANGE_BOOST_FULL = 105.0
+-- X-Ray attenuates 3D sounds using the sound object's own distance range.
+-- The source OGG defaults are too short for a fast hostile FPV, so volume
+-- boosts alone cannot make it audible at useful warning distances.
+local MOTOR_MIN_DISTANCE = 12.0
+local MOTOR_MAX_DISTANCE = 190.0
+local ONESHOT_MIN_DISTANCE = 8.0
+local ONESHOT_MAX_DISTANCE = 135.0
+local MOTOR_PITCH_MIN = 0.84
+local MOTOR_PITCH_MAX = 1.16
+
+-- Chuyka 3.0 starts in hostile-FPV mode. Its inventory action toggles between
+-- hostile Monolith search and tracking the player's deployed FPV drones.
+local CHUYKA_DETECT_RANGE = 180.0
+local CHUYKA_INV_REFRESH_MS = 850
+local CHUYKA_PLAYER_SCAN_MS = 350
+local CHUYKA_HOSTILE_MODE = "hostile"
+local CHUYKA_PLAYER_MODE = "player"
+local PLAYER_DRONE_SECTIONS = {
+    ["fpvd_fpv_world"] = true,
+    ["fpvd_fpv_world_thermal"] = true,
+    ["fpvd_fpv_world_ied"] = true,
+    ["fpvd_fpv_world_ied_rpg"] = true,
+}
+local PLAYER_CHUYKA_MAP_SPOT = "green_location"
+
+local drones = {}
+local pending_blasts = {}
+local next_spawn_check = 0
+local last_spawn_interval_ms = nil
+local last_max_active = nil
+local last_enabled = nil
+local warned_at = 0
+local chuyka_present = false
+local chuyka_inventory_refresh_at = 0
+local chuyka_next_beep_at = 0
+local chuyka_last_beep = nil
+local chuyka_mode = CHUYKA_HOSTILE_MODE
+local chuyka_player_scan_at = 0
+local chuyka_player_distance = nil
+local chuyka_player_map_marked = {}
+local actor_has_chuyka
+local hostile_bullet_hits = {}
+local hostile_physics_hits = {}
+local hostile_last_hit = {}
+local hostile_pending_destroy = {}
+
+function hostile_drone_volume_scale()
+    return mcm_number("monolith_volume", 100, 0, 100) / 100
+end
+
+local function atan2(y, x)
+    if math.atan2 then return math.atan2(y, x) end
+    if x > 0 then return math.atan(y / x) end
+    if x < 0 and y >= 0 then return math.atan(y / x) + math.pi end
+    if x < 0 and y < 0 then return math.atan(y / x) - math.pi end
+    if x == 0 and y > 0 then return math.pi * 0.5 end
+    if x == 0 and y < 0 then return -math.pi * 0.5 end
+    return 0
+end
+
+local function actor_alive()
+    return db.actor and db.actor:alive()
+end
+
+-- Chuyka detection and optional MCM debug overlay share this marker owner.
+-- IMPORTANT: map_add_object_spot() expects the
+-- registered LOCATION TYPE from configs/ui/map_spots.xml, not the child sprite
+-- name. red_location owns red_spot (PDA) + red_mini_spot (minimap).
+-- The non-_ser API keeps these markers temporary.
+local DEBUG_MAP_SPOT = "red_location"
+local debug_map_marked = {}
+local debug_map_refresh_at = 0
+local DEBUG_MAP_REFRESH_MS = 500
+
+local function remove_player_chuyka_marker(id)
+    if not id then return end
+    if chuyka_player_map_marked[id] then
+        pcall(function() level.map_remove_object_spot(id, PLAYER_CHUYKA_MAP_SPOT) end)
+        chuyka_player_map_marked[id] = nil
+    end
+end
+
+local function clear_player_chuyka_markers()
+    local ids = {}
+    for id in pairs(chuyka_player_map_marked) do ids[#ids + 1] = id end
+    for _, id in ipairs(ids) do remove_player_chuyka_marker(id) end
+end
+
+local function update_player_chuyka_markers(now, has_chuyka)
+    if not has_chuyka or chuyka_mode ~= CHUYKA_PLAYER_MODE or not actor_alive() or not game_objects_iter then
+        clear_player_chuyka_markers()
+        return
+    end
+
+    local seen = {}
+    for obj in game_objects_iter() do
+        local ok_sec, section = pcall(function() return obj:section() end)
+        if ok_sec and PLAYER_DRONE_SECTIONS[section] then
+            local ok_parent, parent = pcall(function() return obj:parent() end)
+            if not (ok_parent and parent) then
+                local id = obj:id()
+                local dist = obj:position():distance_to(db.actor:position())
+                if dist <= CHUYKA_DETECT_RANGE then
+                    seen[id] = true
+                    local hint = string.format("PLAYER FPV SIGNAL | %.0f m | CHUYKA 3.0", dist)
+                    local has_spot = false
+                    local ok_has, result = pcall(function()
+                        return level.map_has_object_spot(id, PLAYER_CHUYKA_MAP_SPOT)
+                    end)
+                    if ok_has then has_spot = result ~= nil and result ~= 0 and result ~= false end
+                    if not has_spot then
+                        pcall(function() level.map_add_object_spot(id, PLAYER_CHUYKA_MAP_SPOT, hint) end)
+                    else
+                        pcall(function() level.map_change_spot_hint(id, PLAYER_CHUYKA_MAP_SPOT, hint) end)
+                    end
+                    chuyka_player_map_marked[id] = true
+                end
+            end
+        end
+    end
+
+    local stale = {}
+    for id in pairs(chuyka_player_map_marked) do
+        if not seen[id] then stale[#stale + 1] = id end
+    end
+    for _, id in ipairs(stale) do remove_player_chuyka_marker(id) end
+end
+
+local function as_bool(v, default)
+    if v == nil then return default end
+    return not (v == false or v == 0 or v == "0" or v == "false")
+end
+
+local function debug_map_enabled()
+    if ui_mcm and ui_mcm.get then
+        local ok, value = pcall(function()
+            return ui_mcm.get("fpvd_fpv/debug_hostile_fpv_map")
+        end)
+        if ok then return as_bool(value, false) end
+    end
+    return false
+end
+
+local function monolith_enabled()
+    if ui_mcm and ui_mcm.get then
+        local ok, value = pcall(function() return ui_mcm.get("fpvd_fpv/monolith_enabled") end)
+        if ok then return as_bool(value, true) end
+    end
+    return true
+end
+
+local function remove_debug_map_marker(id)
+    if not id then return end
+    if debug_map_marked[id] then
+        pcall(function() level.map_remove_object_spot(id, DEBUG_MAP_SPOT) end)
+        debug_map_marked[id] = nil
+    end
+end
+
+local function clear_debug_map_markers()
+    local ids = {}
+    for id in pairs(debug_map_marked) do ids[#ids + 1] = id end
+    for _, id in ipairs(ids) do remove_debug_map_marker(id) end
+end
+
+local function update_debug_map_markers(now)
+    if now < debug_map_refresh_at then return end
+    debug_map_refresh_at = now + DEBUG_MAP_REFRESH_MS
+
+    local debug_enabled = debug_map_enabled()
+    local has_chuyka = actor_has_chuyka and actor_has_chuyka(now)
+    update_player_chuyka_markers(now, has_chuyka)
+    local hostile_search = has_chuyka and chuyka_mode == CHUYKA_HOSTILE_MODE
+    if not debug_enabled and not hostile_search then
+        clear_debug_map_markers()
+        return
+    end
+
+    local seen = {}
+    for id, d in pairs(drones) do
+        local world = level.object_by_id(id)
+        if world then
+            local pos = world:position()
+            local dist = 0
+            if actor_alive() then dist = pos:distance_to(db.actor:position()) end
+            local detected = hostile_search and dist <= CHUYKA_DETECT_RANGE
+            if debug_enabled or detected then
+                seen[id] = true
+                local hint
+                if debug_enabled then
+                    hint = string.format("[DEBUG] MONOLITH FPV | %s | %.0f m", d.ai_phase or "LAUNCH", dist)
+                else
+                    hint = string.format("MONOLITH FPV SIGNAL | %.0f m | CHUYKA 3.0", dist)
+                end
+
+                local has_spot = false
+                local ok_has, result = pcall(function()
+                    return level.map_has_object_spot(id, DEBUG_MAP_SPOT)
+                end)
+                if ok_has then has_spot = (result ~= nil and result ~= 0 and result ~= false) end
+
+                if not has_spot then
+                    pcall(function() level.map_add_object_spot(id, DEBUG_MAP_SPOT, hint) end)
+                else
+                    pcall(function() level.map_change_spot_hint(id, DEBUG_MAP_SPOT, hint) end)
+                end
+                debug_map_marked[id] = true
+            end
+        end
+    end
+
+    local stale = {}
+    for id in pairs(debug_map_marked) do
+        if not seen[id] then stale[#stale + 1] = id end
+    end
+    for _, id in ipairs(stale) do remove_debug_map_marker(id) end
+end
+
+local function monolith_hostile_to_actor()
+    if not actor_alive() then return false end
+    local actor_fac = nil
+    pcall(function() actor_fac = db.actor:character_community() end)
+    if not actor_fac then return true end
+    local ok, hostile = pcall(function()
+        return game_relations.is_factions_enemies("monolith", actor_fac)
+    end)
+    if ok then return hostile and true or false end
+    return actor_fac ~= "monolith"
+end
+
+local function stop_sound(snd)
+    if snd then pcall(function() snd:stop() end) end
+end
+
+local function play_at(path, pos, looped)
+    if not actor_alive() then return nil end
+    local snd = sound_object(path)
+    if not snd and SOUND_FALLBACK[path] then snd = sound_object(SOUND_FALLBACK[path]) end
+    if not snd then return nil end
+    local flags = sound_object.s3d
+    if looped then flags = flags + sound_object.looped end
+
+    -- Hostile FPV sounds need a much larger 3D attenuation range than the
+    -- imported OGG defaults. Without this, raising .volume cannot help once
+    -- the engine has already attenuated/cut the source at long range.
+    local min_dist = ONESHOT_MIN_DISTANCE
+    local max_dist = ONESHOT_MAX_DISTANCE
+    if path == MOTOR_SOUND then
+        min_dist = MOTOR_MIN_DISTANCE
+        max_dist = MOTOR_MAX_DISTANCE
+    end
+    pcall(function()
+        snd.min_distance = min_dist
+        snd.max_distance = max_dist
+    end)
+
+    -- This slider controls hostile FPV audio only. Chuyka uses its own sound path.
+    snd.volume = hostile_drone_volume_scale()
+    pcall(function() snd:play_at_pos(db.actor, pos, 0, flags) end)
+
+    -- Re-apply after play() as some X-Ray builds initialize source parameters
+    -- during playback creation.
+    pcall(function()
+        snd.min_distance = min_dist
+        snd.max_distance = max_dist
+    end)
+    return snd
+end
+
+local function release_id(id)
+    if not id then return end
+    local se = alife():object(id)
+    if se then pcall(function() alife():release(se, true) end) end
+end
+
+local function cleanup_drone(id, destroyed)
+    local d = drones[id]
+    if not d then return end
+    remove_debug_map_marker(id)
+    stop_sound(d.motor)
+    if not destroyed and d.pos then play_at(SHUTDOWN_SOUND, d.pos, false) end
+    drones[id] = nil
+end
+
+function notify_hostile_fpv()
+    local now = time_global()
+    if now - warned_at < 12000 or not actor_alive() then return end
+    if chuyka_mode ~= CHUYKA_HOSTILE_MODE then return end
+    if not actor_has_chuyka or not actor_has_chuyka(now) then return end
+    warned_at = now
+    pcall(function()
+        db.actor:give_game_news(
+            "HOSTILE FPV DETECTED",
+            "Monolith FPV signature detected. Listen for the motors and shoot the drone before it closes the distance.",
+            "ui_inGame2_PD_Burer", 0, 5200
+        )
+    end)
+end
+
+local function active_count()
+    local n = 0
+    for _ in pairs(drones) do n = n + 1 end
+    return n
+end
+
+actor_has_chuyka = function(now)
+    if not actor_alive() then
+        chuyka_present = false
+        return false
+    end
+    if now < chuyka_inventory_refresh_at then return chuyka_present end
+    chuyka_inventory_refresh_at = now + CHUYKA_INV_REFRESH_MS
+    local found = false
+    db.actor:iterate_inventory(function(actor, item)
+        if found or not item then return end
+        local ok, section = pcall(function() return item:section() end)
+        if ok and section == CHUYKA_SECTION then found = true end
+    end)
+    chuyka_present = found
+    if not found then chuyka_next_beep_at = 0 end
+    return found
+end
+function nearest_hostile_fpv_distance()
+    if not actor_alive() then return nil end
+    local ap = db.actor:position()
+    local nearest = nil
+    for id, d in pairs(drones) do
+        local pos = nil
+        local world = level.object_by_id(id)
+        if world then
+            local ok, p = pcall(function() return world:position() end)
+            if ok and p then pos = p end
+        elseif d and d.pos then
+            pos = d.pos
+        end
+        if pos then
+            local dist = pos:distance_to(ap)
+            if not nearest or dist < nearest then nearest = dist end
+        end
+    end
+    return nearest
+end
+
+local function nearest_player_drone_distance(now)
+    if now < chuyka_player_scan_at then return chuyka_player_distance end
+    chuyka_player_scan_at = now + CHUYKA_PLAYER_SCAN_MS
+    local nearest = nil
+    if actor_alive() and game_objects_iter then
+        for obj in game_objects_iter() do
+            local ok_sec, section = pcall(function() return obj:section() end)
+            if ok_sec and PLAYER_DRONE_SECTIONS[section] then
+                local ok_parent, parent = pcall(function() return obj:parent() end)
+                if not (ok_parent and parent) then
+                    local ok_pos, pos = pcall(function() return obj:position() end)
+                    if ok_pos and pos then
+                        local dist = pos:distance_to(db.actor:position())
+                        if not nearest or dist < nearest then nearest = dist end
+                    end
+                end
+            end
+        end
+    end
+    chuyka_player_distance = nearest
+    return nearest
+end
+
+function chuyka_profile(distance)
+    -- Both cadence and loudness intensify as the FPV closes in. Pitch also rises
+    -- slightly so a player can read the threat by ear without looking at HUD.
+    if distance < 12.0 then return 190, 1.00, 1.30 end
+    if distance < 25.0 then return 350, 0.88, 1.22 end
+    if distance < 45.0 then return 650, 0.72, 1.14 end
+    if distance < 75.0 then return 1150, 0.56, 1.07 end
+    if distance < 110.0 then return 2000, 0.42, 1.00 end
+    if distance < 150.0 then return 3200, 0.30, 0.93 end
+    return 4700, 0.22, 0.86
+end
+
+function stop_chuyka_beep()
+    if chuyka_last_beep then
+        pcall(function()
+            if chuyka_last_beep:playing() then chuyka_last_beep:stop() end
+        end)
+    end
+    chuyka_last_beep = nil
+end
+
+function update_chuyka(now)
+    if not actor_has_chuyka(now) then
+        stop_chuyka_beep()
+        return
+    end
+
+    local distance
+    if chuyka_mode == CHUYKA_PLAYER_MODE then
+        distance = nearest_player_drone_distance(now)
+    else
+        distance = nearest_hostile_fpv_distance()
+    end
+    if not distance or distance > CHUYKA_DETECT_RANGE then
+        chuyka_next_beep_at = 0
+        return
+    end
+    if now < chuyka_next_beep_at then return end
+
+    local interval, volume, pitch = chuyka_profile(distance)
+    local snd = sound_object(CHUYKA_BEEP_SOUND)
+    if snd then
+        snd.volume = volume
+        snd.frequency = pitch
+        pcall(function()
+            snd:play_at_pos(db.actor, vector():set(0, 0, 0), 0, sound_object.s2d)
+        end)
+        -- Some X-Ray builds apply these properties more reliably after play().
+        snd.volume = volume
+        snd.frequency = pitch
+        chuyka_last_beep = snd
+    end
+    chuyka_next_beep_at = now + interval
+end
+
+local function chuyka_translate(id, fallback)
+    if game and game.translate_string then
+        local ok, value = pcall(function() return game.translate_string(id) end)
+        if ok and value and value ~= "" and value ~= id then return value end
+    end
+    return fallback
+end
+
+function chuyka_mode_menu(obj)
+    if not obj or obj:section() ~= CHUYKA_SECTION then return end
+    if chuyka_mode == CHUYKA_HOSTILE_MODE then
+        return chuyka_translate("st_fpvd_chuyka_mode_to_player", "Switch to Player Drone Search")
+    end
+    return chuyka_translate("st_fpvd_chuyka_mode_to_hostile", "Switch to Hostile Drone Search")
+end
+
+function chuyka_mode_toggle(obj)
+    if not obj or obj:section() ~= CHUYKA_SECTION or not actor_has_chuyka(time_global()) then return end
+    if chuyka_mode == CHUYKA_HOSTILE_MODE then
+        chuyka_mode = CHUYKA_PLAYER_MODE
+    else
+        chuyka_mode = CHUYKA_HOSTILE_MODE
+    end
+    chuyka_next_beep_at = 0
+    chuyka_player_scan_at = 0
+    chuyka_player_distance = nil
+    debug_map_refresh_at = 0
+    stop_chuyka_beep()
+    local id = chuyka_mode == CHUYKA_PLAYER_MODE and
+        "st_fpvd_chuyka_mode_player_active" or "st_fpvd_chuyka_mode_hostile_active"
+    local fallback = chuyka_mode == CHUYKA_PLAYER_MODE and
+        "Player drone search mode active." or "Hostile Monolith drone search mode active."
+    pcall(function()
+        db.actor:give_game_news("CHUYKA 3.0", chuyka_translate(id, fallback), "ui_inGame2_PD_Burer", 0, 3500)
+    end)
+    return true
+end
+
+-- Public helper for other FPV systems / debugging.
+function nearest_hostile_distance()
+    return nearest_hostile_fpv_distance()
+end
+
+local function is_monolith_npc(obj)
+    if not obj or not actor_alive() then return false end
+    -- game_objects_iter() also returns physics props and inventory objects.
+    -- Restrict the expensive faction query to stalker class objects first;
+    -- character_community() is not implemented by those other userdata types.
+    local object_class = nil
+    pcall(function() object_class = obj:clsid() end)
+    if not object_class or not clsid then return false end
+    local stalker_class = clsid.script_stalker or clsid.stalker
+    if not stalker_class or object_class ~= stalker_class then return false end
+    -- The global object iterator also yields breakable props and other
+    -- server entities. Community and id are sufficient filters for the
+    -- Monolith NPC candidates here.
+    local section = nil
+    local got_section = pcall(function() section = obj:section() end)
+    local section_l = type(section) == "string" and string.lower(section) or ""
+    if not got_section or section_l == "" or
+        (string.sub(section_l, 1, 7) ~= "stalker" and string.sub(section_l, 1, 4) ~= "sim_" and
+            not string.find(section_l, "monolith", 1, true)) then
+        return false
+    end
+    local community = nil
+    local ok = pcall(function() community = obj:character_community() end)
+    if not ok or community ~= "monolith" then return false end
+    local object_id = nil
+    local got_id = pcall(function() object_id = obj:id() end)
+    if not got_id or not object_id or object_id == db.actor:id() then return false end
+    return true
+end
+
+-- Multi-target combat support. Monolith FPVs can engage the actor when hostile,
+-- enemy stalkers according to the current faction relation matrix, and any live mutant.
+-- The helpers deliberately accept only living combat objects so inventory/physics props
+-- returned by game_objects_iter() can never become FPV targets.
+local function safe_object_id(obj)
+    if not obj then return nil end
+    local id = nil
+    local ok = pcall(function() id = obj:id() end)
+    return ok and id or nil
+end
+
+local function safe_object_class_id(obj)
+    if not obj then return nil end
+    local class_id = nil
+    local ok = pcall(function() class_id = obj:clsid() end)
+    return ok and class_id or nil
+end
+
+local function is_stalker_object(obj)
+    if not obj then return false end
+    local class_id = safe_object_class_id(obj)
+    if not class_id then return false end
+
+    local actor_class = clsid and (clsid.script_actor or clsid.actor) or nil
+    local stalker_class = clsid and (clsid.script_stalker or clsid.stalker) or nil
+    if (actor_class ~= nil and class_id == actor_class) or
+       (stalker_class ~= nil and class_id == stalker_class) then return true end
+
+    -- Pass the already-resolved class id into the stock helper. This avoids
+    -- IsStalker()/get_clsid() doing another userdata query and, more importantly,
+    -- lets us classify arbitrary game_objects_iter() entries without touching
+    -- entity_alive-only methods such as alive().
+    if IsStalker then
+        local ok, result = pcall(function() return IsStalker(nil, class_id) end)
+        if ok then return result and true or false end
+    end
+
+    return false
+end
+
+local function is_mutant_object(obj)
+    if not obj then return false end
+    local class_id = safe_object_class_id(obj)
+    if not class_id then return false end
+    if IsMonster then
+        local ok, result = pcall(function() return IsMonster(nil, class_id) end)
+        if ok then return result and true or false end
+    end
+    return false
+end
+
+local function is_combat_object(obj)
+    if not obj then return false end
+    return is_stalker_object(obj) or is_mutant_object(obj)
+end
+
+local function combat_object_alive(obj, already_classified)
+    -- IMPORTANT: game_objects_iter() contains weapons, ammo, bolts, restrictors,
+    -- zones and physics props. Calling obj:alive() on those objects makes X-Ray
+    -- emit a full Luabind stack trace even when wrapped in pcall(). Never call
+    -- alive() until the object has been positively classified as a creature.
+    if not obj or (not already_classified and not is_combat_object(obj)) then return false end
+    local alive = false
+    local ok = pcall(function() alive = obj:alive() end)
+    return ok and alive and true or false
+end
+
+function is_monolith_enemy_target(obj, source_id, d)
+    if not obj then return false end
+    local id = safe_object_id(obj)
+    if not id or id == source_id then return false end
+
+    -- Filter non-combat objects BEFORE alive(). The previous order called Alive
+    -- on every entry returned by game_objects_iter(), producing tens of thousands
+    -- of CSciptEntity 'cannot access class member Alive!' errors in the log.
+    local stalker = is_stalker_object(obj)
+    local mutant = (not stalker) and is_mutant_object(obj) or false
+    if not stalker and not mutant then return false end
+    if not combat_object_alive(obj, true) then return false end
+
+    if db.actor then
+        local actor_id = safe_object_id(db.actor)
+        if actor_id and id == actor_id then
+            local source = source_id and level.object_by_id(source_id) or nil
+            local source_alive = source and is_stalker_object(source) and combat_object_alive(source, true)
+            if source_alive and game_object and game_object.enemy ~= nil then
+                local rel_ok, relation = pcall(function() return source:relation(obj) end)
+                if rel_ok and relation ~= nil then
+                    if relation == game_object.enemy then return true end
+                    if game_object.friend ~= nil and relation == game_object.friend then return false end
+                    if game_object.neutral ~= nil and relation == game_object.neutral then return false end
+                end
+            end
+            if not source_alive and d and d.authorized_target_ids and d.authorized_target_ids[id] then
+                return true
+            end
+            return monolith_hostile_to_actor()
+        end
+    end
+
+    if stalker then
+        local community = nil
+        local ok = pcall(function() community = obj:character_community() end)
+        if not ok or not community or community == "monolith" then return false end
+
+        -- Prefer the actual operator->NPC relation when both objects are online.
+        -- This includes dynamic/personal hostility, not only the static faction matrix.
+        local source = source_id and level.object_by_id(source_id) or nil
+        local source_alive = source and is_stalker_object(source) and combat_object_alive(source, true)
+        if source_alive and game_object and game_object.enemy ~= nil then
+            local rel_ok, relation = pcall(function() return source:relation(obj) end)
+            if rel_ok and relation ~= nil then
+                if relation == game_object.enemy then return true end
+                if game_object.friend ~= nil and relation == game_object.friend then return false end
+                if game_object.neutral ~= nil and relation == game_object.neutral then return false end
+                -- Unknown relation falls through to the faction matrix below.
+            end
+        end
+        if not source_alive and d and d.authorized_target_ids and d.authorized_target_ids[id] then
+            return true
+        end
+
+        local rel_ok, hostile = pcall(function()
+            return game_relations.is_factions_enemies("monolith", community)
+        end)
+        return rel_ok and hostile and true or false
+    end
+
+    -- User-requested behavior: all living mutants are valid Monolith FPV targets.
+    if mutant then return true end
+    return false
+end
+
+local function combat_target_position(obj)
+    if not obj then return nil end
+    -- Human targets are best aimed at around chest/head height. Mutants use a smaller
+    -- vertical offset because their skeleton/bone sets vary heavily between species.
+    local obj_id = safe_object_id(obj)
+    local actor_id = db.actor and safe_object_id(db.actor) or nil
+    local is_actor = obj_id and actor_id and obj_id == actor_id
+    if is_stalker_object(obj) or is_actor then
+        local ok_head, head = pcall(function() return obj:bone_position("bip01_head") end)
+        if ok_head and head then return vector():set(head) end
+    end
+    local pos = nil
+    local ok = pcall(function() pos = obj:position() end)
+    if not ok or not pos then return nil end
+    local result = vector():set(pos)
+    result.y = result.y + (is_mutant_object(obj) and 0.55 or 0.9)
+    return result
+end
+
+local function object_by_combat_id(id)
+    if not id then return nil end
+    if db.actor then
+        local actor_id = safe_object_id(db.actor)
+        if actor_id and actor_id == id then return db.actor end
+    end
+    return level.object_by_id(id)
+end
+
+local function target_attacking_monolith(obj)
+    if not is_stalker_object(obj) then return false end
+    local id = safe_object_id(obj)
+    if db.actor and id == safe_object_id(db.actor) then return false end
+    -- best_enemy is only queried on a positively classified stalker.
+    local enemy = nil
+    local ok = pcall(function() enemy = obj:best_enemy() end)
+    if not ok or not enemy or not is_stalker_object(enemy) then return false end
+    local community = nil
+    local community_ok = pcall(function() community = enemy:character_community() end)
+    return community_ok and community == "monolith"
+end
+
+local function target_assignment_count(target_id, own_id)
+    local count = 0
+    for id, other in pairs(drones) do
+        if id ~= own_id and other and not other.destroyed and other.target_id == target_id then
+            count = count + 1
+        end
+    end
+    return count
+end
+
+local function score_target(origin, d, obj, pos, operator_enemy_id, max_range)
+    local id = safe_object_id(obj)
+    if not id or not pos then return nil end
+    local distance = origin:distance_to(pos)
+    if distance > (max_range or TARGET_ACQUIRE_RANGE) then return nil end
+
+    local actor_id = db.actor and safe_object_id(db.actor) or nil
+    local stalker = is_stalker_object(obj)
+    local score = 65 - distance * TARGET_SCORE.distance
+    if operator_enemy_id and id == operator_enemy_id then
+        score = score + TARGET_SCORE.operator_enemy
+    end
+    if target_attacking_monolith(obj) then score = score + TARGET_SCORE.attacking_monolith end
+    if actor_id and id == actor_id then
+        score = score + TARGET_SCORE.actor
+    elseif stalker then
+        score = score + TARGET_SCORE.stalker
+    else
+        score = score + TARGET_SCORE.mutant
+    end
+    if d and d.target_id == id and d.target_visible then
+        score = score + TARGET_SCORE.visible
+    end
+    local assignments = target_assignment_count(id, d and d.id or nil)
+    if assignments > 0 then
+        local penalty = TARGET_SCORE.shared_target * assignments
+        if operator_enemy_id == id then penalty = penalty * 0.4 end
+        score = score - penalty
+    end
+    return math.max(1, score)
+end
+
+local function find_best_target(origin, source_id, max_range, d)
+    if not origin then return nil end
+    max_range = max_range or TARGET_ACQUIRE_RANGE
+    local operator_enemy_id = nil
+    local source = source_id and level.object_by_id(source_id) or nil
+    if source and is_monolith_npc(source) and combat_object_alive(source, true) then
+        local enemy = nil
+        local ok = pcall(function() enemy = source:best_enemy() end)
+        if ok and enemy and is_combat_object(enemy) and combat_object_alive(enemy, true) then
+            operator_enemy_id = safe_object_id(enemy)
+        end
+    end
+    local best, best_score = nil, -math.huge
+    local seen = {}
+
+    local function consider(obj)
+        local id = safe_object_id(obj)
+        if not id or seen[id] then return end
+        seen[id] = true
+        if not is_monolith_enemy_target(obj, source_id, d) then return end
+        local pos = combat_target_position(obj)
+        if not pos or origin:distance_to(pos) > max_range then return end
+        local score = score_target(origin, d, obj, pos, operator_enemy_id, max_range)
+        if score and score > best_score then
+            best, best_score = obj, score
+        end
+    end
+
+    if db.actor then consider(db.actor) end
+    if game_objects_iter then
+        for obj in game_objects_iter() do consider(obj) end
+    end
+    return best, best_score, operator_enemy_id
+end
+
+-- Return the enemy that this specific Monolith operator is actively fighting.
+-- best_enemy() is the engine combat-manager signal used by Anomaly's has_enemy/see_enemy
+-- conditions; unlike a faction scan, it only becomes non-nil once the NPC has actually
+-- acquired/aggroed a combat target. LOS is intentionally not required here because the
+-- engine keeps best_enemy during normal combat-memory/cover behavior.
+function monolith_operator_aggro_target(source)
+    if not source or not is_monolith_npc(source) then return nil end
+    if not combat_object_alive(source, true) then return nil end
+
+    local enemy = nil
+    local ok = pcall(function() enemy = source:best_enemy() end)
+    if not ok or not enemy then return nil end
+
+    -- best_enemy should always be entity_alive, but keep the same strict class-before-
+    -- alive ordering as the global target scanner so malformed/custom objects cannot
+    -- reintroduce the Luabind Alive log spam fixed in d2026.9.21.3.1.3.
+    if not is_combat_object(enemy) then return nil end
+    if not combat_object_alive(enemy, true) then return nil end
+    return enemy
+end
+
+local function debug_ai(d, event)
+    if enable_debug then
+        print(string.format("[FPVD AI] drone=%s %s", tostring(d.id), event))
+    end
+end
+
+local function set_phase(d, phase, now)
+    if d.ai_phase == phase then return end
+    d.ai_phase = phase
+    d.phase_since = now
+    debug_ai(d, "state=" .. string.lower(phase) .. " target=" .. tostring(d.target_id))
+end
+
+local function set_drone_target(d, obj, now, score)
+    local new_id = safe_object_id(obj)
+    if d.target_id ~= new_id then
+        if new_id == nil and d.last_seen_pos then
+            d.search_pos = vector():set(d.last_seen_pos)
+        elseif new_id then
+            -- The selected position is a one-time search hint if the drone has
+            -- not yet seen the enemy itself (for example, launch behind cover).
+            d.search_pos = combat_target_position(obj)
+        end
+        d.target_id = new_id
+        if new_id then d.authorized_target_ids[new_id] = true end
+        d.target_visible = false
+        d.last_seen_pos = nil
+        d.last_seen_at = nil
+        d.prev_target_pos = nil
+        d.prev_target_at = nil
+        d.target_velocity = vector():set(0,0,0)
+        d.next_sense_at = 0
+        d.navigation_dir = nil
+        d.next_navigation_at = 0
+        d.target_lock_until = (now or time_global()) + TARGET_LOCK_MS
+        d.next_relation_check_at = (now or time_global()) + 500
+        d.current_relation_valid = new_id ~= nil
+        d.no_target_since = new_id and nil or (now or time_global())
+        debug_ai(d, "target=" .. tostring(new_id) .. " score=" .. tostring(math.floor(score or 0)))
+    end
+    d.next_target_scan_at = (now or time_global()) + TARGET_SCAN_MS
+    return obj
+end
+
+local function acquire_drone_target(d, now, force_scan)
+    local current = d.target_id and object_by_combat_id(d.target_id) or nil
+    if current and is_combat_object(current) and combat_object_alive(current, true) then
+        if now >= (d.next_relation_check_at or 0) then
+            d.current_relation_valid = is_monolith_enemy_target(current, d.source_id, d)
+            d.next_relation_check_at = now + 500
+        end
+        local p = combat_target_position(current)
+        if not d.current_relation_valid or not p or d.pos:distance_to(p) > MAX_CHASE_RANGE then current = nil end
+    else
+        current = nil
+    end
+    if not current and d.target_id then
+        set_drone_target(d, nil, now)
+        force_scan = true
+    end
+
+    if current and (now < (d.target_lock_until or 0) or d.ai_phase == "ATTACK_RUN") then
+        return current
+    end
+
+    if not force_scan and now < (d.next_target_scan_at or 0) then return current end
+    local best, best_score, operator_enemy_id = find_best_target(d.pos, d.source_id, TARGET_ACQUIRE_RANGE, d)
+    d.next_target_scan_at = now + (d.ai_phase == "LOST_TARGET" and TARGET_LOST_SCAN_MS or
+        (current and TARGET_SCAN_MS or TARGET_IDLE_SCAN_MS))
+
+    if not best then return current end
+    if not current then return set_drone_target(d, best, now, best_score) end
+    if safe_object_id(best) == d.target_id then return current end
+
+    local current_pos = combat_target_position(current)
+    local current_score = score_target(d.pos, d, current, current_pos, operator_enemy_id, MAX_CHASE_RANGE) or 1
+    if best_score >= current_score * TARGET_SWITCH_RATIO then
+        return set_drone_target(d, best, now, best_score)
+    end
+    return current
+end
+
+-- NPC anti-FPV defense -------------------------------------------------------
+-- Shared anti-drone planner arbitrates player and Monolith chassis together.
+function npc_defense_candidates(npc, out)
+    if npc:character_community() == "monolith" then return end
+    for id, d in pairs(drones) do
+        if not d.destroyed and not hostile_pending_destroy[id] and
+           is_monolith_enemy_target(npc, d.source_id, d) then
+            local obj = level.object_by_id(id)
+            if obj then
+                out[#out + 1] = {obj = obj, kind = "monolith", range = 100,
+                    incoming = d.target_id == npc:id()}
+            end
+        end
+    end
+end
+
+local function pick_source(allow_idle)
+    if not game_objects_iter or not actor_alive() then return nil end
+    local actor_pos = db.actor:position()
+    local candidates = {}
+    for obj in game_objects_iter() do
+        local is_npc = false
+        pcall(function() is_npc = is_monolith_npc(obj) end)
+        if is_npc and combat_object_alive(obj, true) then
+            -- Combat gate: a Monolith soldier may launch an FPV only after the engine
+            -- has actually aggroed him on an enemy. Merely having hostile actors,
+            -- stalkers or mutants nearby is no longer enough.
+            local aggro_target = monolith_operator_aggro_target(obj)
+            if aggro_target or allow_idle then
+                local dist = nil
+                pcall(function() dist = obj:position():distance_to(actor_pos) end)
+                if dist and dist >= SPAWN_SOURCE_MIN and dist <= SPAWN_SOURCE_MAX then
+                    candidates[#candidates + 1] = { source = obj, target = aggro_target }
+                end
+            end
+        end
+    end
+    if #candidates == 0 then return nil end
+    local chosen = candidates[math.random(1, #candidates)]
+    return chosen.source, chosen.target
+end
+
+local function make_state(id, source_id, pos)
+    local now = time_global()
+    drones[id] = {
+        id = id,
+        source_id = source_id,
+        spawned_at = now,
+        arm_at = now + ARM_DELAY_MS,
+        launch_until = now + LAUNCH_DURATION_MS + math.random(-120, 180),
+        launch_stabilize_until = now + LAUNCH_STABILIZE_MS,
+        ready = false,
+        destroyed = false,  -- НОВОЕ: флаг уничтожения
+        destroyed_at = 0,   -- НОВОЕ: время уничтожения
+        mass = 5.0,
+        pos = vector():set(pos),
+        spawn_position = vector():set(pos),
+        launch_pos = vector():set(pos),
+        last_pos = vector():set(pos),
+        vel = vector():set(0, 0, 0),
+        sample_at = now,
+        next_force_at = now,
+        motor = nil,
+        obstacle_ray = ray_pick and ray_pick() or nil,
+        ground_ray = ray_pick and ray_pick() or nil,
+        evade_sign = (math.random(0, 1) == 0) and -1 or 1,
+        avoidance_side = 0,
+        avoidance_commit_until = 0,
+        stuck_since = 0,
+        last_progress_pos = vector():set(pos),
+        progress_at = now,
+        yaw = 0,
+        pitch = 0,
+        roll = 0,
+        rotation_at = now,
+        hp = HOSTILE_DRONE_HP,
+        target_id = nil,
+        authorized_target_ids = {},
+        target_visible = false,
+        target_velocity = vector():set(0,0,0),
+        next_target_scan_at = 0,
+        target_lock_until = 0,
+        next_relation_check_at = 0,
+        current_relation_valid = false,
+        no_target_since = now,
+        ai_phase = "LAUNCH",
+        phase_since = now,
+        attack_passes = 0,
+        attack_side = (math.random(0, 1) == 0) and -1 or 1,
+        preferred_clearance = PREFERRED_GROUND_CLEARANCE + math.random(-4, 4) * 0.1,
+        reposition_duration = REPOSITION_MS + math.random(-200, 250),
+    }
+end
+
+local function spawn_from_source(source, forced, aggro_target)
+    if not hostile_fpv_level_allowed() then return nil end
+    if not actor_alive() or not source then return nil end
+    if not forced and active_count() >= hostile_max_active() then return nil end
+
+    local sp = resolved_spawn_position(source)
+    local ap = db.actor:position()
+    local initial_target = nil
+    if forced then
+        -- Keep the developer/debug command useful even outside combat.
+        initial_target = find_best_target(sp, source:id(), TARGET_ACQUIRE_RANGE)
+    else
+        -- Re-check best_enemy at the actual spawn moment. This closes the small race
+        -- between pick_source() and creation if the operator leaves combat/dies/loses
+        -- its enemy during the same update. Prefer the target captured by pick_source
+        -- only when it is still the operator's current engine combat target.
+        local current_aggro = monolith_operator_aggro_target(source)
+        if not current_aggro then return nil end
+        local current_id = safe_object_id(current_aggro)
+        local captured_id = safe_object_id(aggro_target)
+        initial_target = (aggro_target and current_id and captured_id and current_id == captured_id) and aggro_target or current_aggro
+    end
+    if not forced and not initial_target then return nil end
+    if not forced and not is_monolith_enemy_target(initial_target, source:id()) then return nil end
+    local initial_target_pos = initial_target and combat_target_position(initial_target) or nil
+
+    -- Verify that the air column from the operator's upper body to the resolved
+    -- spawn point is open. Using the head position avoids false blocking when a
+    -- smart-terrain/navmesh Y sits slightly below the rendered ground.
+    if ray_pick then
+        local origin = nil
+        local ok_head, head = pcall(function() return source:bone_position("bip01_head") end)
+        if ok_head and head then
+            origin = vector():set(head)
+        else
+            origin = vector():set(source:position())
+            origin.y = origin.y + 1.5
+        end
+        local delta = vector():sub(sp, origin)
+        local ray = ray_pick()
+        local range = delta:magnitude()
+        delta:normalize()
+        ray:set_flags(3) -- objects + static level geometry
+        ray:set_position(origin)
+        ray:set_direction(delta)
+        ray:set_range(range + 0.5)
+        ray:set_ignore_object(source)
+        local query_ok, has_hit = pcall(function() return ray:query() end)
+        if not query_ok then return nil end
+        if has_hit then
+            local hit = ray:get_distance()
+            if hit and hit > 0 and hit < range then return nil end
+        end
+    end
+
+    -- УЛУЧШЕННАЯ ПРОВЕРКА: Проверяем bounding box дрона через geometry_ray
+    if not is_spawn_point_clear(sp, source) then
+        return nil -- Отменяем спавн, если дрон окажется внутри стены/потолка
+    end
+
+    -- Rise and drift clear of the operator before beginning pursuit.
+    local launch_target = vector():set(sp)
+    local launch_focus = initial_target_pos or ap
+    local dx_focus, dz_focus = launch_focus.x - sp.x, launch_focus.z - sp.z
+    local m_focus = math.sqrt(dx_focus*dx_focus + dz_focus*dz_focus)
+    if m_focus > 0.001 then
+        local side = (math.random(0, 1) == 0) and -1 or 1
+        launch_target.x = launch_target.x - (dx_focus/m_focus) * LAUNCH_AWAY_DISTANCE + (dz_focus/m_focus) * side
+        launch_target.z = launch_target.z - (dz_focus/m_focus) * LAUNCH_AWAY_DISTANCE - (dx_focus/m_focus) * side
+    end
+    launch_target.y = sp.y + 1.5
+
+    local lv, gv = db.actor:level_vertex_id(), db.actor:game_vertex_id()
+    pcall(function() lv = source:level_vertex_id() end)
+    pcall(function() gv = source:game_vertex_id() end)
+
+        local sobj = alife():create(HOSTILE_SECTION, sp, lv, gv)
+    if not sobj then return nil end
+    make_state(sobj.id, source:id(), sp)
+
+    -- Do NOT unfreeze hostile flight physics. The client object may already be
+    -- online here; if so, pin it immediately. on_spawn/update_drone repeat this
+    -- once networking finishes. Frozen physics remains bullet-hittable.
+    pcall(function()
+        local obj = level.object_by_id(sobj.id)
+        if obj then pin_hostile_shell(obj, sp) end
+    end)
+
+            -- Указываем дрон, куда ему нужно лететь сразу после спавна
+    local state = drones[sobj.id]
+    if state then
+        state.launch_pos:set(launch_target)
+        if initial_target then set_drone_target(state, initial_target, time_global()) end
+        debug_ai(state, "spawn operator=" .. tostring(state.source_id) .. " target=" .. tostring(state.target_id))
+        -- Отладка: проверяем, что launch_pos корректен
+        if enable_debug then
+            print(string.format("[FPV DEBUG] Spawn at %s, launch_target at %s, distance to actor: %.1f",
+                sp, launch_target, launch_target:distance_to(ap)))
+        end
+    end
+
+    -- The imported drone mesh has a fixed forward axis.  Seed its heading
+    -- before the first physics tick so it cannot appear in the engine's
+    -- default (often sideways) orientation.
+    -- Seed yaw toward the selected enemy (actor remains the fallback for forced debug spawn).
+    local src_pos = source:position()
+    local yaw_focus = initial_target_pos or ap
+    local dx_actor2, dz_actor2 = yaw_focus.x - src_pos.x, yaw_focus.z - src_pos.z
+    local initial_yaw = atan2(-dx_actor2, dz_actor2)
+    if state then
+        state.yaw = initial_yaw
+        state.rotation_at = time_global()
+    end
+    pcall(function()
+        local obj = level.object_by_id(sobj.id)
+        if obj then
+            obj:force_set_rotation(vector():set(0, -initial_yaw, 0))
+            local shell = obj:get_physics_shell()
+            if shell then shell:freeze() end
+        end
+    end)
+    play_at(START_SOUND, sp, false)
+    notify_hostile_fpv()
+    return sobj.id
+end
+
+local function queue_hostile_destroy(id)
+    if not id or hostile_pending_destroy[id] then return end
+    hostile_pending_destroy[id] = true
+
+    local function finish_destroy()
+        hostile_pending_destroy[id] = nil
+        hostile_bullet_hits[id] = nil
+        hostile_physics_hits[id] = nil
+        hostile_last_hit[id] = nil
+
+        -- Mark destroyed and initialize the swept, gravity-driven wreck fall.
+        local d = drones[id]
+        if d then
+            d.destroyed = true
+            d.destroyed_at = time_global()
+            d.target_id = nil
+            d.wreck_update_at = d.destroyed_at
+            d.wreck_velocity = vector():set(d.vel):mul(0.35)
+            d.wreck_velocity.y = math.min(0, d.wreck_velocity.y)
+            set_phase(d, "DESTROYED", d.destroyed_at)
+            -- Останавливаем мотор
+            if d.motor then
+                pcall(function() d.motor:stop() end)
+                d.motor = nil
+            end
+            -- Stop scripted flight, but keep the shell pinned during the swept fall.
+            if d.pos then
+                play_at(SHUTDOWN_SOUND, d.pos, false)
+                local world = level.object_by_id(id)
+                if world then pin_hostile_shell(world, d.pos) end
+            end
+        end
+
+        -- Do not release inside the hit callback. update_drone() removes the wreckage
+        -- after DESTROYED_DESPAWN_MS.
+        return true
+    end
+
+    -- Never release an ALife object while X-Ray is still inside callback.hit.
+    if CreateTimeEvent then
+        CreateTimeEvent("fpvd_hostile_destroy", tostring(id), 0.05, finish_destroy)
+    else
+        finish_destroy()
+    end
+end
+
+-- Authoritative damage path for hostile Monolith FPVs. Physics props themselves
+-- are effectively indestructible, so every engine-confirmed bullet impact is
+-- converted into script hull damage. Small-arms hits take at most four confirmed
+-- impacts; stronger rounds can kill substantially faster.
+function on_world_hit(obj, amount, local_direction, who, bone_index, bullet_fallback)
+    if not obj then return end
+    local ok_section, section = pcall(function() return obj:section() end)
+    if not ok_section or section ~= HOSTILE_SECTION then return end
+
+    local id = obj:id()
+    if hostile_pending_destroy[id] then return end
+    local d = drones[id]
+    if not d then
+        local ok_pos, pos = pcall(function() return obj:position() end)
+        if not ok_pos or not pos then return end
+        make_state(id, nil, pos)
+        d = drones[id]
+    end
+    if not d then return end
+
+    local raw = math.abs(tonumber(amount) or 0.0)
+    if raw <= 0 then return end
+    local now = time_global()
+    local attacker_id = -1
+    if who then pcall(function() attacker_id = who:id() end) end
+
+    -- The stock scripted hit callback and the direct physic binder can describe
+    -- the same hit in the same frame. Collapse only that duplicate.
+    local fp = hostile_last_hit[id]
+    if not bullet_fallback and fp and (now - fp.t) <= 2 and fp.attacker == attacker_id and
+       math.abs((fp.amount or 0) - raw) < 0.0001 and fp.bone == bone_index then
+        return
+    end
+    hostile_last_hit[id] = { t = now, attacker = attacker_id, amount = raw, bone = bone_index }
+    if not bullet_fallback then
+        hostile_physics_hits[id] = (hostile_physics_hits[id] or 0) + 1
+    end
+
+    local damage = clamp(raw * HOSTILE_HIT_DAMAGE_SCALE, HOSTILE_HIT_MIN_DAMAGE, HOSTILE_DRONE_HP)
+    d.hp = clamp((tonumber(d.hp) or HOSTILE_DRONE_HP) - damage, 0, HOSTILE_DRONE_HP)
+    if d.hp <= 0.0001 then
+        d.hp = 0
+        queue_hostile_destroy(id)
+    end
+end
+
+-- Standard Anomaly physical-object callback path. The previous fan-made build
+-- relied primarily on zzz_fpvd_fpv_hit_bridge.script for hostile drones, while
+-- the player drone also registered physic_object_on_hit_callback directly.
+-- Registering the hostile handler here removes that single point of failure.
+function hostile_physic_hit(obj, amount, local_direction, who, bone_index)
+    on_world_hit(obj, amount, local_direction, who, bone_index, false)
+end
+
+function hostile_bullet_hit(section, obj, pos, dir, material, speed, weapon_id)
+    if not obj then return end
+    local ok, obj_section = pcall(function() return obj:section() end)
+    if not ok or obj_section ~= HOSTILE_SECTION then return end
+    local id = obj:id()
+    hostile_bullet_hits[id] = (hostile_bullet_hits[id] or 0) + 1
+end
+
+function flush_hostile_bullet_damage()
+    local impacts, delivered = hostile_bullet_hits, hostile_physics_hits
+    hostile_bullet_hits, hostile_physics_hits = {}, {}
+    for id, count in pairs(impacts) do
+        local obj = level.object_by_id(id)
+        if obj and not hostile_pending_destroy[id] then
+            for _ = 1, math.max(0, count - (delivered[id] or 0)) do
+                -- 0.5 is only a fallback synthetic hit value; the minimum-damage
+                -- floor keeps one missing callback equivalent to one real impact.
+                on_world_hit(obj, 0.5, nil, nil, nil, true)
+            end
+        end
+    end
+end
+
+function schedule_blast(pos, world)
+    if not actor_alive() then return false end
+    local lv, gv = db.actor:level_vertex_id(), db.actor:game_vertex_id()
+    if world then
+        pcall(function() lv = world:level_vertex_id() end)
+        pcall(function() gv = world:game_vertex_id() end)
+    end
+    local se = alife():create(BLAST_SECTION, pos, lv, gv)
+    if not se then return false end
+    pending_blasts[se.id] = {
+        ready_at = time_global() + 120,
+        deadline = time_global() + 3500,
+        fired = false,
+    }
+    return true
+end
+
+function update_blasts()
+    local now = time_global()
+    for id, b in pairs(pending_blasts) do
+        local se = alife():object(id)
+        local obj = level.object_by_id(id)
+        if not se and not obj then
+            pending_blasts[id] = nil
+        elseif now >= b.ready_at and obj and not b.fired then
+            local ok = pcall(function() obj:explode(0) end)
+            if ok then b.fired = true end
+        elseif now >= b.deadline then
+            if se then pcall(function() alife():release(se, true) end) end
+            pending_blasts[id] = nil
+        end
+    end
+end
+
+local function update_velocity(d, world, now)
+    local p = world:position()
+    d.pos:set(p)
+    local elapsed = now - (d.sample_at or now)
+    if elapsed < VELOCITY_SAMPLE_MS then return end
+    if elapsed > 250 then
+        d.last_pos:set(p)
+        d.sample_at = now
+        d.vel:set(0,0,0)
+        return
+    end
+    local dt = clamp(elapsed / 1000, 0.02, 0.20)
+    local vx = (p.x - d.last_pos.x) / dt
+    local vy = (p.y - d.last_pos.y) / dt
+    local vz = (p.z - d.last_pos.z) / dt
+    local blend = clamp(6.0 * dt, 0, 1)
+    d.vel.x = d.vel.x + (vx - d.vel.x) * blend
+    d.vel.y = d.vel.y + (vy - d.vel.y) * blend
+    d.vel.z = d.vel.z + (vz - d.vel.z) * blend
+    d.last_pos:set(p)
+    d.sample_at = now
+end
+
+-- Conservative clearance query: failures count as blocked, never empty space.
+local function clearance_cast(ray, from, direction, range)
+    ray:set_position(from)
+    ray:set_direction(direction)
+    local query_ok, has_hit = pcall(function() return ray:query() end)
+    if not query_ok then return 0, nil, false, false end
+    if not has_hit then return range, nil, true, false end
+
+    local distance = nil
+    local distance_ok = pcall(function() distance = ray:get_distance() end)
+    if not distance_ok or not distance then return 0, nil, false, false end
+    if distance <= 0.001 then return 0, nil, true, true end
+
+    local obj = nil
+    pcall(function() obj = ray:get_object() end)
+    return math.min(distance, range), obj, true, true
+end
+
+local function trace_clearance(d, world, origin, dir, range, bidirectional)
+    local ray = d.obstacle_ray
+    if not ray then return 0, nil end
+    ray:set_flags(3) -- objects + static level geometry
+    ray:set_range(range)
+    pcall(function() ray:set_ignore_object(world) end)
+
+    local forward_clear, forward_obj, forward_ok = clearance_cast(ray, origin, dir, range)
+    if not forward_ok then return 0, nil end
+    if not bidirectional then return forward_clear, forward_obj end
+
+    -- X-Ray's baked geometry can be one-sided. Cast back through statics only;
+    -- starting at a target object otherwise hides a wall behind that object.
+    ray:set_flags(2)
+    local reverse_origin = vector():mad(origin, dir, range)
+    local reverse_dir = vector():set(dir):mul(-1)
+    local reverse_distance, reverse_obj, reverse_ok, reverse_hit = clearance_cast(ray, reverse_origin, reverse_dir, range)
+    if not reverse_ok then return 0, nil end
+    local reverse_clear = reverse_hit and (range - reverse_distance) or range
+
+    if forward_clear <= reverse_clear then return forward_clear, forward_obj end
+    return reverse_clear, reverse_obj
+end
+
+local function target_visible(d, world, target, target_obj)
+    local delta = vector():sub(target, d.pos)
+    local distance = delta:magnitude()
+    if distance < 0.01 then return true end
+    delta:normalize()
+    local clear, hit = trace_clearance(d, world, d.pos, delta, distance, true)
+    if hit and target_obj then
+        local hit_id, target_id = safe_object_id(hit), safe_object_id(target_obj)
+        if hit_id and target_id and hit_id == target_id then return true end
+    end
+    return clear >= distance - 0.05
+end
+
+local HULL_PROBE_OFFSETS = {{0,0}, {0.28,0}, {-0.28,0}, {0,0.12}, {0,-0.10}}
+local function corridor_clearance(d, world, dir, range, bidirectional)
+    local minimum = range
+    -- Probe both edges and the top/bottom of the 52cm chassis.
+    local sx, sz = dir.z, -dir.x
+    local length = math.sqrt(sx*sx + sz*sz)
+    if length > 0.001 then sx, sz = sx/length, sz/length else sx, sz = 1, 0 end
+    for _, offset in ipairs(HULL_PROBE_OFFSETS) do
+        local origin = vector():set(d.pos.x + sx*offset[1], d.pos.y + offset[2], d.pos.z + sz*offset[1])
+        local clear, hit = trace_clearance(d, world, origin, dir, range, bidirectional)
+        if hit and d.target_id and safe_object_id(hit) == d.target_id then clear = range end
+        minimum = math.min(minimum, clear)
+    end
+    return minimum
+end
+
+local function obstacle_adjust(d, world, dir, distance, now)
+    if now < (d.next_navigation_at or 0) and d.navigation_dir then
+        return vector():set(d.navigation_dir), d.navigation_speed or 0
+    end
+    d.next_navigation_at = now + 150
+    local speed = d.vel:magnitude()
+    local horizon = clamp(AVOID_PROBE_RANGE + speed * 0.2, 3, 7)
+    local straight = corridor_clearance(d, world, dir, horizon, true)
+    local best_dir, best_clear = dir, straight
+    local recovering = now < (d.recovery_until or 0)
+    -- Keep a world-space escape heading: rebuilding a lateral direction from
+    -- the moving target every update makes drones orbit the same wall corner.
+    if d.escape_dir and now < (d.avoidance_commit_until or 0) and
+       (recovering or straight < horizon * 0.95) then
+        local clear = corridor_clearance(d, world, d.escape_dir, horizon, true)
+        if clear > NAVIGATION_SLOWDOWN_CLEARANCE then
+            best_dir, best_clear = vector():set(d.escape_dir), clear
+        else
+            d.escape_dir = nil
+        end
+    else
+        d.escape_dir = nil
+    end
+    if not d.escape_dir and (straight < horizon * 0.8 or recovering) then
+        local forward = vector():set(dir.x, 0, dir.z)
+        if forward:magnitude() < 0.01 then forward:set(0, 0, 1) end
+        forward:normalize()
+        local best_score = -math.huge
+        local best_side = d.avoidance_side or 0
+        -- Include sideways, reverse and vertical exits for corners/overhangs.
+        for _, angle in ipairs({0, 45, -45, 90, -90, 135, -135, 180}) do
+            local radians = angle * math.pi / 180
+            for _, rise in ipairs({0, 0.65, -0.65}) do
+                local candidate = vector():set(
+                    forward.x * math.cos(radians) + forward.z * math.sin(radians),
+                    rise, forward.z * math.cos(radians) - forward.x * math.sin(radians))
+                candidate:normalize()
+                local clear = corridor_clearance(d, world, candidate, horizon, true)
+                local alignment = candidate.x*dir.x + candidate.y*dir.y + candidate.z*dir.z
+                local side = angle > 0 and 1 or (angle < 0 and -1 or 0)
+                local score = clear * 2 + alignment * (recovering and 0.2 or 1.2)
+                if clear < NAVIGATION_SLOWDOWN_CLEARANCE then score = score - 12 end
+                if side == d.avoidance_side then score = score + 0.35 end
+                if score > best_score then
+                    best_dir, best_clear, best_score, best_side = candidate, clear, score, side
+                end
+            end
+        end
+        for _, rise in ipairs({1, -1}) do
+            local candidate = vector():set(0, rise, 0)
+            local clear = corridor_clearance(d, world, candidate, horizon, true)
+            local score = clear * 2 - 1.5
+            if clear < NAVIGATION_SLOWDOWN_CLEARANCE then score = score - 12 end
+            if score > best_score then
+                best_dir, best_clear, best_score = candidate, clear, score
+            end
+        end
+        d.escape_dir = vector():set(best_dir)
+        d.avoidance_side = best_side
+        d.avoidance_commit_until = now + (recovering and 1800 or AVOID_COMMIT_MS)
+    end
+    local safe_speed = CHASE_SPEED
+    if best_clear < NAVIGATION_SLOWDOWN_CLEARANCE then
+        safe_speed = CHASE_SPEED * clamp((best_clear - MIN_WALL_MARGIN) /
+            math.max(0.01, NAVIGATION_SLOWDOWN_CLEARANCE - MIN_WALL_MARGIN), 0, 1)
+    end
+    d.navigation_dir = vector():set(best_dir)
+    d.navigation_speed = safe_speed
+    return best_dir, safe_speed
+end
+
+local function track_target(d, world, target_pos, target_obj, now)
+    if now < (d.next_sense_at or 0) then return end
+    d.next_sense_at = now + (is_mutant_object(target_obj) and 100 or 150)
+    d.target_visible = target_visible(d, world, target_pos, target_obj)
+    if d.prev_target_pos and d.prev_target_at then
+        local elapsed = (now - d.prev_target_at) / 1000
+        if elapsed >= 0.10 and elapsed <= 1.0 then
+            local measured = vector():sub(target_pos, d.prev_target_pos)
+            measured:mul(1 / elapsed)
+            local measured_speed = measured:magnitude()
+            if measured_speed <= 25 then
+                if measured_speed > 16 then measured:mul(16 / measured_speed) end
+                measured.y = clamp(measured.y, -4, 4)
+                d.target_velocity:mul(0.45)
+                d.target_velocity:mad(measured, 0.55)
+            end
+        end
+    end
+    d.prev_target_pos = vector():set(target_pos)
+    d.prev_target_at = now
+    if d.target_visible then
+        d.last_seen_pos = vector():set(target_pos)
+        d.last_seen_at = now
+    end
+end
+
+local function update_motor(d, speed)
+    if not d.motor then return end
+    if d.motor.set_position then pcall(function() d.motor:set_position(d.pos) end) end
+
+    -- Keep the drone civilized up close, but compensate part of X-Ray's 3D
+    -- attenuation at longer ranges so the approaching FPV can be heard well
+    -- before it reaches the player. The source still remains fully positional.
+    local dist = 0.0
+    if actor_alive() then
+        dist = d.pos:distance_to(db.actor:position())
+    end
+    local range_t = clamp(
+        (dist - MOTOR_RANGE_BOOST_START) / (MOTOR_RANGE_BOOST_FULL - MOTOR_RANGE_BOOST_START),
+        0.0, 1.0
+    )
+    -- Smoothstep avoids an audible volume step around the boost threshold.
+    range_t = range_t * range_t * (3.0 - 2.0 * range_t)
+    d.motor.volume = (MOTOR_VOLUME_NEAR + (MOTOR_VOLUME_FAR - MOTOR_VOLUME_NEAR) * range_t) * hostile_drone_volume_scale()
+    d.motor.frequency = MOTOR_PITCH_MIN + (MOTOR_PITCH_MAX - MOTOR_PITCH_MIN) * clamp(speed / CHASE_SPEED, 0, 1)
+end
+
+local function begin_reposition(d, target_pos, now)
+    set_phase(d, "REPOSITION", now)
+    local away = vector():sub(d.pos, target_pos)
+    away.y = 0
+    if away:magnitude() < 0.1 then away:set(1, 0, 0) end
+    away:normalize()
+    local side = d.attack_side or 1
+    d.reposition_pos = vector():set(
+        d.pos.x + away.x * REPOSITION_AWAY + away.z * side * REPOSITION_SIDE,
+        d.pos.y + 1.5,
+        d.pos.z + away.z * REPOSITION_AWAY - away.x * side * REPOSITION_SIDE
+    )
+    d.reposition_duration = REPOSITION_MS + math.random(-200, 250)
+    d.attack_close_at = nil
+end
+
+local function update_combat_phase(d, target_obj, target_pos, distance, now)
+    if now < (d.launch_until or 0) then
+        set_phase(d, "LAUNCH", now)
+        return
+    end
+    if not target_obj or not target_pos then
+        set_phase(d, d.search_pos and "LOST_TARGET" or "ACQUIRE", now)
+        return
+    end
+
+    if d.ai_phase == "REPOSITION" then
+        if now - (d.phase_since or now) < (d.reposition_duration or REPOSITION_MS) then return end
+        set_phase(d, "APPROACH", now)
+    end
+
+    if not d.target_visible and
+       (not d.last_seen_at or now - d.last_seen_at > TARGET_MEMORY_MS) then
+        set_phase(d, "LOST_TARGET", now)
+        return
+    end
+
+    if d.ai_phase == "ATTACK_RUN" then
+        if distance <= ATTACK_CLOSE_DISTANCE then d.attack_close_at = now end
+        local separating = d.attack_last_distance and distance > d.attack_last_distance + ATTACK_MISS_DISTANCE
+        local to_target = vector():sub(target_pos, d.pos)
+        local behind = to_target.x*d.vel.x + to_target.y*d.vel.y + to_target.z*d.vel.z < -1
+        local passed = d.attack_close_at and distance > DETONATE_RANGE + 0.8 and (separating or behind)
+        if passed or now - (d.phase_since or now) > ATTACK_RUN_MAX_MS then
+            begin_reposition(d, target_pos, now)
+            return
+        end
+        d.attack_last_distance = distance
+        return
+    end
+
+    if not d.target_visible then
+        set_phase(d, "LOST_TARGET", now)
+    elseif distance <= ATTACK_RUN_DISTANCE then
+        set_phase(d, "ATTACK_RUN", now)
+        d.attack_passes = (d.attack_passes or 0) + 1
+        d.attack_last_distance = distance
+        d.attack_close_at = nil
+        d.attack_side = math.random(0, 1) == 0 and -1 or 1
+        local target_speed = d.target_velocity:magnitude()
+        local error = clamp(0.12 + target_speed * 0.025 + d.vel:magnitude() * 0.012, 0.12, 0.55)
+        d.attack_error = vector():set(
+            (math.random() * 2 - 1) * error,
+            (math.random() * 2 - 1) * error * 0.35,
+            (math.random() * 2 - 1) * error
+        )
+    else
+        set_phase(d, "APPROACH", now)
+    end
+end
+
+local function predicted_target_point(d, target_pos, target_obj, distance, attack_run)
+    local target = vector():set(target_pos)
+    local mutant = is_mutant_object(target_obj)
+    local factor = mutant and 0.18 or 0.32
+    local maximum = attack_run and ATTACK_PREDICT_MAX or APPROACH_PREDICT_MAX
+    local lead = clamp(distance / CHASE_SPEED * factor, 0, maximum)
+    target:mad(d.target_velocity, lead)
+    return target, mutant
+end
+
+local function apply_combat_altitude(d, target, distance, phase)
+    if not d.ground_y or phase == "LAUNCH" then return target end
+    local minimum = d.ground_y + ACTIVE_GROUND_CLEARANCE
+    local upper = math.max(d.ground_y + MAX_COMBAT_GROUND_CLEARANCE, target.y + 0.5)
+    if phase == "APPROACH" or phase == "ACQUIRE" or phase == "LOST_TARGET" then
+        local preferred = d.ground_y + (d.preferred_clearance or PREFERRED_GROUND_CLEARANCE)
+        target.y = math.max(target.y, preferred * clamp(distance / 14, 0, 1) +
+            target.y * (1 - clamp(distance / 14, 0, 1)))
+    elseif phase == "REPOSITION" then
+        target.y = math.max(target.y, d.ground_y + (d.preferred_clearance or PREFERRED_GROUND_CLEARANCE) + 0.5)
+    end
+    target.y = clamp(target.y, minimum, upper)
+    return target
+end
+
+local function flight_goal(d, target_obj, target_pos, distance, now)
+    local phase = d.ai_phase
+    local target, speed
+    if phase == "LAUNCH" then
+        target = vector():set(d.launch_pos)
+        if now < (d.launch_stabilize_until or 0) then
+            target.x, target.z = d.spawn_position.x, d.spawn_position.z
+            target.y = d.spawn_position.y + 1.0
+        end
+        speed = 4.5
+    elseif phase == "REPOSITION" and d.reposition_pos then
+        target = vector():set(d.reposition_pos)
+        speed = CHASE_SPEED * 0.85
+    elseif phase == "APPROACH" or phase == "ATTACK_RUN" then
+        local base = (d.target_visible and target_pos) or d.last_seen_pos or target_pos
+        local mutant
+        target, mutant = predicted_target_point(d, base, target_obj, distance, phase == "ATTACK_RUN")
+        if phase == "APPROACH" then
+            local side = vector():set(d.target_velocity.z, 0, -d.target_velocity.x)
+            if side:magnitude() < 0.2 then
+                side:set(target.z - d.pos.z, 0, d.pos.x - target.x)
+            end
+            if side:magnitude() > 0.01 then
+                side:normalize()
+                target:mad(side, (mutant and 0.45 or 1.6) * (d.attack_side or 1) * clamp(distance / 12, 0, 1))
+            end
+            speed = CHASE_SPEED
+        else
+            if d.attack_error then target:add(d.attack_error) end
+            speed = math.min(CHASE_SPEED, FINAL_SPEED + 1.5)
+        end
+    else
+        target = vector():set(d.last_seen_pos or d.search_pos or d.launch_pos)
+        local search_distance = d.pos:distance_to(target)
+        if phase == "LOST_TARGET" then
+            -- A target behind cover still needs a fast search approach. Keep
+            -- close-range deceleration, but do not leave lost-target flight at
+            -- the old 5 m/s cap while it crosses the map toward its last position.
+            speed = math.min(LOST_TARGET_SPEED, math.max(2.0, search_distance * 1.35))
+        else
+            speed = math.min(5.0, math.max(2.0, search_distance))
+        end
+    end
+    apply_combat_altitude(d, target, distance, phase)
+    return target, speed
+end
+
+local function update_drone(id, d, now)
+    if not hostile_fpv_level_allowed() then
+        cleanup_drone(id, false)
+        release_id(id)
+        return
+    end
+    local world = level.object_by_id(id)
+    if not world then
+        if not alife():object(id) then cleanup_drone(id, true) end
+        return
+    end
+
+    -- Destroyed hostile FPVs fall as temporary wreckage. Integrate gravity with
+    -- chassis and floor sweeps; free engine physics tunnels through Limansk terrain.
+    if d.destroyed then
+        if d.pos and d.wreck_velocity then
+            local elapsed = clamp((now - (d.wreck_update_at or now)) / 1000, 0, 0.1)
+            d.wreck_update_at = now
+            local steps = math.max(1, math.ceil(elapsed / 0.025))
+            local step = elapsed / steps
+            for _ = 1, steps do
+                if step > 0 then
+                    -- Preserve a little horizontal momentum, checking the drone
+                    -- hull so it cannot drift through walls while it drops.
+                    local drift = vector():set(d.wreck_velocity.x * step, 0,
+                        d.wreck_velocity.z * step)
+                    local drift_distance = drift:magnitude()
+                    if drift_distance > 0.0001 then
+                        local drift_dir = vector():set(drift):normalize()
+                        local clear = corridor_clearance(d, world, drift_dir,
+                            drift_distance + MIN_WALL_MARGIN, true)
+                        local travel = math.max(0, math.min(drift_distance,
+                            clear - MIN_WALL_MARGIN))
+                        d.pos:mad(d.pos, drift_dir, travel)
+                        if travel < drift_distance - 0.00001 then
+                            d.wreck_velocity.x, d.wreck_velocity.z = 0, 0
+                        end
+                    end
+
+                    d.wreck_velocity.y = math.max(-20,
+                        d.wreck_velocity.y - GRAVITY * step)
+                    local fall = d.wreck_velocity.y * step
+                    if fall < -0.0001 then
+                        local down = vector():set(0, -1, 0)
+                        local clear = corridor_clearance(d, world, down,
+                            -fall + MIN_WALL_MARGIN, true)
+                        local travel = math.max(0, math.min(-fall,
+                            clear - MIN_WALL_MARGIN))
+                        local landed = vector():set(d.pos.x, d.pos.y - travel, d.pos.z)
+                        local _, floor = enforce_ground_clearance(d, world,
+                            landed, 0.35)
+                        if not floor then
+                            d.wreck_velocity:set(0, 0, 0)
+                        elseif landed.y > d.pos.y - travel + 0.0001 or
+                               travel < -fall - 0.00001 then
+                            d.pos:set(landed)
+                            d.wreck_velocity.y = 0
+                        else
+                            d.pos:set(landed)
+                        end
+                    end
+                    d.wreck_velocity.x = d.wreck_velocity.x * math.exp(-2 * step)
+                    d.wreck_velocity.z = d.wreck_velocity.z * math.exp(-2 * step)
+                end
+            end
+            pin_hostile_shell(world, d.pos)
+        elseif d.pos then
+            pin_hostile_shell(world, d.pos)
+        end
+        if now - d.destroyed_at > DESTROYED_DESPAWN_MS then
+            cleanup_drone(id, true)
+            release_id(id)
+        end
+        return
+    end
+
+    if not d.ready then
+        d.ready = true
+        d.launch_until = now + LAUNCH_DURATION_MS + math.random(-120, 180)
+        d.launch_stabilize_until = now + LAUNCH_STABILIZE_MS
+        d.arm_at = math.max(now + ARM_DELAY_MS, d.launch_until)
+
+        -- ALife can network a physic_object at the level-vertex Y instead of the
+        -- requested visual position. Re-apply the verified spawn point as soon as
+        -- the client object exists, before reading position or waking its shell.
+        if d.spawn_position then
+            pcall(function() world:force_set_position(d.spawn_position, true) end)
+            d.pos:set(d.spawn_position)
+        else
+            d.pos:set(world:position())
+        end
+        d.last_pos:set(d.pos)
+        d.last_progress_pos:set(d.pos)
+        local ok_mass, mass = pcall(function() return world:mass() end)
+        if ok_mass and mass and mass > 0.05 then d.mass = mass end
+
+        -- Kinematic hostile flight: keep the physical shell frozen from the first
+        -- online frame. This preserves the hitbox but removes gravity drift.
+        pin_hostile_shell(world, d.pos)
+
+        d.motor = play_at(MOTOR_SOUND, d.pos, true)
+        if d.motor then d.motor.volume = MOTOR_VOLUME_NEAR * hostile_drone_volume_scale() end
+    end
+
+    -- Validate the CURRENT position before pursuit, including drones that were
+    -- already below a one-sided hill. Failed queries must never permit flight.
+    local checked = vector():set(d.pos)
+    local _, floor = enforce_ground_clearance(d, world, checked, ACTIVE_GROUND_CLEARANCE)
+    if not floor then
+        d.floor_missing_since = d.floor_missing_since or now
+        d.vel:set(0, 0, 0)
+        if d.last_terrain_safe_pos then d.pos:set(d.last_terrain_safe_pos) end
+        pin_hostile_shell(world, d.pos)
+        if now - d.floor_missing_since > 2000 then
+            if printf then
+                printf("[FPVD terrain] no verified floor; removing drone %s on %s at %.2f %.2f %.2f",
+                    tostring(id), tostring(level.name()), d.pos.x, d.pos.y, d.pos.z)
+            end
+            cleanup_drone(id, false)
+            release_id(id)
+        end
+        return
+    end
+    d.floor_missing_since = nil
+    if checked.y > d.pos.y + 0.001 then
+        if enable_debug and checked.y - d.pos.y > 0.5 and not d.terrain_recovery_logged and printf then
+            d.terrain_recovery_logged = true
+            printf("[FPVD terrain] recovered drone %s on %s at X/Z %.2f %.2f; Y %.2f -> %.2f",
+                tostring(id), tostring(level.name()), d.pos.x, d.pos.z, d.pos.y, checked.y)
+        end
+        d.pos:set(checked)
+        d.vel:set(0, 0, 0)
+        d.last_pos:set(checked)
+        d.sample_at = now
+        d.next_navigation_at = 0
+        d.escape_dir = nil
+        debug_ai(d, "terrain recovery")
+    end
+    d.last_terrain_safe_pos = vector():set(d.pos)
+    pin_hostile_shell(world, d.pos)
+
+    update_velocity(d, world, now)
+    local speed = math.sqrt(d.vel.x*d.vel.x + d.vel.y*d.vel.y + d.vel.z*d.vel.z)
+    update_motor(d, speed)
+
+    if not actor_alive() then
+        cleanup_drone(id, false)
+        release_id(id)
+        return
+    end
+
+    -- The operator is needed to authorize launch and to score his combat enemy.
+    -- A launched drone continues independently if that soldier dies or goes offline.
+
+    local age = now - d.spawned_at
+    if age > MAX_LIFETIME_MS then
+        cleanup_drone(id, false)
+        release_id(id)
+        return
+    end
+
+    local target_obj = acquire_drone_target(d, now, false)
+    local target_pos = target_obj and combat_target_position(target_obj) or nil
+    local distance = target_pos and d.pos:distance_to(target_pos) or math.huge
+
+    if target_obj and now >= d.arm_at and now >= (d.launch_until or 0) and
+       distance <= DETONATE_RANGE and target_visible(d, world, target_pos, target_obj) then
+        local blast_pos = vector():set(d.pos)
+        if schedule_blast(blast_pos, world) then
+            cleanup_drone(id, true)
+            release_id(id)
+        end
+        return
+    end
+
+    if target_obj and target_pos then
+        track_target(d, world, target_pos, target_obj, now)
+    else
+        d.target_visible = false
+    end
+    update_combat_phase(d, target_obj, target_pos, distance, now)
+    if (d.no_target_since and now - d.no_target_since > NO_TARGET_TIMEOUT_MS) or
+       (d.ai_phase == "LOST_TARGET" and now - (d.phase_since or now) > NO_TARGET_TIMEOUT_MS) then
+        cleanup_drone(id, false)
+        release_id(id)
+        return
+    end
+    local target, desired_speed = flight_goal(d, target_obj, target_pos, distance, now)
+
+    -- Give two simultaneous drones separate flight corridors.
+    for other_id, other in pairs(drones) do
+        if other_id ~= id and other.pos then
+            local away = vector():sub(d.pos, other.pos)
+            local gap = away:magnitude()
+            if gap > 0.01 and gap < 2.5 then target:mad(away, (2.5-gap)/gap) end
+        end
+    end
+    local desired = vector():sub(target, d.pos)
+    local desired_dist = desired:magnitude()
+    local navigation_goal = nil
+    local flight_speed = desired_speed
+    if desired_dist < 0.05 then
+        desired:set(0,0,0)
+        desired_speed = 0
+    else
+        desired:normalize()
+        navigation_goal = vector():set(desired)
+        local safe_speed
+        desired, safe_speed = obstacle_adjust(d, world, desired, desired_dist, now)
+        desired_speed = math.min(desired_speed, safe_speed)
+    end
+
+    -- A stalled drone changes its avoidance side only after a committed attempt.
+    if now - d.progress_at >= 1200 then
+        local moved = d.pos:distance_to(d.last_progress_pos)
+        if moved < 0.6 and desired_dist > 1 then
+            d.stuck_since = d.stuck_since ~= 0 and d.stuck_since or now
+            if now >= (d.recovery_until or 0) then
+                d.recovery_until = now + 2200
+                d.escape_dir = nil
+                d.evade_sign = -d.evade_sign
+                d.avoidance_side = d.evade_sign
+                d.avoidance_commit_until = now + AVOID_COMMIT_MS
+                d.next_navigation_at = 0
+            end
+            if now - d.stuck_since > STUCK_TIMEOUT_MS then
+                cleanup_drone(id, false)
+                release_id(id)
+                return
+            end
+        else
+            d.stuck_since = 0
+        end
+        d.last_progress_pos:set(d.pos)
+        d.progress_at = now
+    end
+    local dvx, dvy, dvz = desired.x*desired_speed, desired.y*desired_speed, desired.z*desired_speed
+    local ax = (dvx - d.vel.x) * VELOCITY_RESPONSE
+    local ay = (dvy - d.vel.y) * VELOCITY_RESPONSE
+    local az = (dvz - d.vel.z) * VELOCITY_RESPONSE
+
+    local ah = math.sqrt(ax*ax + az*az)
+    if ah > MAX_ACCEL then
+        local sc = MAX_ACCEL / ah
+        ax, az = ax*sc, az*sc
+    end
+    ay = clamp(ay, -11.0, 11.0)
+
+                                                -- УЛУЧШЕННЫЙ ПОДХОД: Телепортация с усиленной защитой от туннелирования
+    if now >= (d.next_force_at or 0) then
+        local actual_dt = (now - (d.last_update_at or now)) / 1000.0
+        -- Защита от аномально больших dt (лаг, пауза)
+        actual_dt = clamp(actual_dt, 0, 0.1)
+        d.last_update_at = now
+        d.next_force_at = now + FORCE_REFRESH_MS
+
+        -- Рассчитываем целевую скорость
+        local target_vel = vector():set(dvx, dvy, dvz)
+        local vel_mag = target_vel:magnitude()
+        if vel_mag > CHASE_SPEED then
+            target_vel:mul(CHASE_SPEED / vel_mag)
+        end
+        target_vel.y = clamp(target_vel.y, -MAX_DESCEND_RATE, MAX_CLIMB_RATE)
+
+        -- Плавно интерполируем скорость
+        local blend_factor = clamp(VELOCITY_RESPONSE * actual_dt, 0, 1)
+        local final_vel = vector():set(
+            d.vel.x + (target_vel.x - d.vel.x) * blend_factor,
+            d.vel.y + (target_vel.y - d.vel.y) * blend_factor,
+            d.vel.z + (target_vel.z - d.vel.z) * blend_factor
+        )
+        final_vel.y = clamp(final_vel.y, -MAX_DESCEND_RATE, MAX_CLIMB_RATE)
+
+        -- Proposed movement for this update.
+        local move_vector = vector():set(
+            final_vel.x * actual_dt,
+            final_vel.y * actual_dt,
+            final_vel.z * actual_dt
+        )
+        local move_distance = move_vector:magnitude()
+
+        -- Sweep the chassis, including one-sided map geometry, on every step.
+        if move_distance > 0.001 then
+            local move_dir = vector():set(move_vector)
+            move_dir:normalize()
+            local clearance = corridor_clearance(d, world, move_dir,
+                move_distance + MIN_WALL_MARGIN, true)
+            local safe_distance = math.max(0, math.min(move_distance, clearance - MIN_WALL_MARGIN))
+            if safe_distance < move_distance - 0.00001 then
+                move_vector:mul(safe_distance / move_distance)
+                d.next_navigation_at = 0
+                -- The center guard can catch a wall before the long probe does.
+                -- Recompute the committed route immediately and turn velocity onto
+                -- that route; repeatedly multiplying velocity by 0.1 made a drone
+                -- crawl along walls even after its position step was safely clamped.
+                if navigation_goal then
+                    local redirect_dir, redirect_limit = obstacle_adjust(d, world,
+                        navigation_goal, desired_dist, now)
+                    local redirect_speed = math.min(flight_speed, redirect_limit or 0)
+                    final_vel:set(
+                        redirect_dir.x * redirect_speed,
+                        clamp(redirect_dir.y * redirect_speed, -MAX_DESCEND_RATE, MAX_CLIMB_RATE),
+                        redirect_dir.z * redirect_speed
+                    )
+                    desired:set(redirect_dir)
+                else
+                    final_vel:set(0, 0, 0)
+                end
+            end
+        end
+
+        -- Вычисляем финальную позицию
+        local new_pos = vector():set(
+            d.pos.x + move_vector.x,
+            d.pos.y + move_vector.y,
+            d.pos.z + move_vector.z
+        )
+
+        -- Never allow the script-driven center point to cross below the local
+        -- level surface. This is a second guard in addition to the forward ray.
+        enforce_ground_clearance(d, world, new_pos, ACTIVE_GROUND_CLEARANCE)
+
+        -- Ground correction is also a movement and must not cross a ceiling.
+        local corrected = vector():sub(new_pos, d.pos)
+        local corrected_distance = corrected:magnitude()
+        if corrected_distance > 0.001 then
+            corrected:normalize()
+            local clear = corridor_clearance(d, world, corrected,
+                corrected_distance + MIN_WALL_MARGIN, true)
+            local travel = math.max(0, math.min(corrected_distance, clear - MIN_WALL_MARGIN))
+            new_pos:mad(d.pos, corrected, travel)
+        end
+
+        -- The sweep above may shorten a climb along a steep hill. Validate its
+        -- FINAL endpoint again: a blocked height correction cannot undo the floor
+        -- margin. Reject the whole step instead of leaving the drone underground.
+        local checked_end = vector():set(new_pos)
+        local _, endpoint_floor = enforce_ground_clearance(d, world, checked_end, ACTIVE_GROUND_CLEARANCE)
+        if not endpoint_floor or checked_end.y > new_pos.y + 0.001 then
+            new_pos:set(d.pos)
+            final_vel:set(0, 0, 0)
+            d.next_navigation_at = 0
+            d.escape_dir = nil
+        else
+            d.last_terrain_safe_pos = vector():set(new_pos)
+        end
+
+        -- Kinematic translation: move, then immediately freeze again.
+        pin_hostile_shell(world, new_pos)
+
+        -- Обновляем скорость и позицию
+        d.vel:set(final_vel)
+        d.pos:set(new_pos)
+    end
+
+    -- Point the physical model into the flight vector. This is visual only; translation
+    -- remains entirely controlled by the physics shell and can still collide/be shot.
+    local yaw = desired:magnitude() > 0.01 and atan2(-desired.x, desired.z) or (d.yaw or 0)
+    local turn_dt = clamp((now - (d.rotation_at or now))/1000, 0, 0.1)
+    local blend = 1 - math.exp(-6*turn_dt)
+    d.yaw = d.yaw or yaw
+    local yaw_error = (yaw - d.yaw + math.pi) % (2*math.pi) - math.pi
+    d.yaw = d.yaw + yaw_error*blend
+    local forward_accel = -math.sin(d.yaw)*ax + math.cos(d.yaw)*az
+    local side_accel = math.cos(d.yaw)*ax + math.sin(d.yaw)*az
+    local pitch = clamp(-atan2(forward_accel, GRAVITY + ay), -0.5, 0.5)
+    local roll = clamp(atan2(side_accel, GRAVITY + ay), -0.5, 0.5)
+    d.pitch = (d.pitch or 0) + (pitch - (d.pitch or 0))*blend
+    d.roll = (d.roll or 0) + (roll - (d.roll or 0))*blend
+    d.rotation_at = now
+    pcall(function()
+        world:force_set_rotation(vector():set(d.pitch, -d.yaw, d.roll))
+        local shell = world:get_physics_shell()
+        if shell then shell:freeze() end
+    end)
+end
+
+local function enforce_active_limit(limit)
+    limit = math.max(0, math.floor(tonumber(limit) or 0))
+    local count = active_count()
+    if count <= limit then return end
+
+    -- Remove oldest FPVs first when the user lowers the MCM cap. This makes
+    -- "Maximum active hostile FPVs" a real current limit, not only a future
+    -- spawn gate.
+    local ordered = {}
+    for id, d in pairs(drones) do
+        ordered[#ordered + 1] = { id = id, spawned_at = (d and d.spawned_at) or 0 }
+    end
+    table.sort(ordered, function(a, b) return a.spawned_at < b.spawned_at end)
+    local remove_count = count - limit
+    for i = 1, remove_count do
+        local entry = ordered[i]
+        if entry then
+            cleanup_drone(entry.id, false)
+            release_id(entry.id)
+        end
+    end
+end
+
+local function update_spawning(now)
+    local enabled = monolith_enabled()
+    local interval_ms = hostile_spawn_interval_ms()
+    local max_active = hostile_max_active()
+
+    -- MCM changes take effect immediately instead of waiting for an old timer.
+    if last_spawn_interval_ms ~= interval_ms then
+        last_spawn_interval_ms = interval_ms
+        next_spawn_check = now + interval_ms
+    end
+    if last_max_active ~= max_active then
+        last_max_active = max_active
+        enforce_active_limit(max_active)
+    end
+    if last_enabled ~= enabled then
+        last_enabled = enabled
+        if enabled then
+            next_spawn_check = now + interval_ms
+        else
+            enforce_active_limit(0)
+        end
+    end
+
+    if not enabled or max_active <= 0 then
+        -- Keep the live state consistent even if hostile objects arrive from a
+        -- save/net-spawn after the setting was already disabled or set to 0.
+        enforce_active_limit(0)
+        return
+    end
+    if not hostile_fpv_level_allowed() then return end
+    if not actor_alive() then return end
+    if now < next_spawn_check then return end
+
+    -- Advance from "now" so lag/menus cannot cause a burst of catch-up spawns.
+    next_spawn_check = now + interval_ms
+    if active_count() >= max_active then return end
+
+    local source, aggro_target = pick_source()
+    if not source or not aggro_target then return end
+
+    -- No hidden RNG here: an aggroed eligible source + free active slot means one spawn.
+    spawn_from_source(source, false, aggro_target)
+end
+
+local function actor_update()
+    local now = time_global()
+    flush_hostile_bullet_damage()
+    update_blasts()
+    update_debug_map_markers(now)
+    local ids = {}
+    for id in pairs(drones) do ids[#ids+1] = id end
+    for _, id in ipairs(ids) do
+        local d = drones[id]
+        if d then update_drone(id, d, now) end
+    end
+    -- Chuyka is passive: poll inventory and drive its warning beep every frame.
+    update_chuyka(now)
+    update_spawning(now)
+end
+
+local function on_spawn(obj)
+    if not obj then return end
+    local section = nil
+    pcall(function() section = obj:section() end)
+    if section ~= HOSTILE_SECTION then return end
+    local id = obj:id()
+    if not drones[id] then make_state(id, nil, obj:position()) end
+    local d = drones[id]
+    if d then
+        enforce_ground_clearance(d, obj, d.pos, ACTIVE_GROUND_CLEARANCE)
+        if d.spawn_position then d.spawn_position:set(d.pos) end
+        pin_hostile_shell(obj, d.pos)
+    end
+end
+
+local function clear_all(release_objects)
+    clear_debug_map_markers()
+    clear_player_chuyka_markers()
+    chuyka_player_scan_at = 0
+    chuyka_player_distance = nil
+    chuyka_present = false
+    debug_map_refresh_at = 0
+    stop_chuyka_beep()
+    chuyka_next_beep_at = 0
+    chuyka_inventory_refresh_at = 0
+    local ids = {}
+    for id in pairs(drones) do ids[#ids+1] = id end
+    for _, id in ipairs(ids) do
+        cleanup_drone(id, true)
+        if release_objects then release_id(id) end
+    end
+    for id in pairs(pending_blasts) do
+        if release_objects then release_id(id) end
+        pending_blasts[id] = nil
+    end
+    hostile_bullet_hits = {}
+    hostile_physics_hits = {}
+    hostile_last_hit = {}
+    hostile_pending_destroy = {}
+    fpvd_drone_defense.release_kind("monolith")
+end
+
+-- Debug helper for Modded Exes Lua console / other scripts:
+--   fpvd_monolith_fpv.debug_spawn()
+-- Spawns one hostile FPV from the nearest eligible online Monolith stalker.
+function debug_spawn()
+
+    if not hostile_fpv_level_allowed() then
+        return false
+    end
+    if not actor_alive() then return false end
+    local source = pick_source(true)
+    if not source then
+        pcall(function()
+            db.actor:give_game_news("HOSTILE FPV DEBUG", "No eligible online Monolith stalker found 24-105 m away.", "ui_inGame2_PD_Burer", 0, 3500)
+        end)
+        return false
+    end
+    return spawn_from_source(source, true) ~= nil
+end
+
+function debug_map_refresh()
+    -- Manual test helper for Modded Exes Lua console:
+    --   fpvd_monolith_fpv.debug_map_refresh()
+    -- Forces an immediate marker refresh and reports how many hostile FPVs are tracked.
+    debug_map_refresh_at = 0
+    update_debug_map_markers(time_global())
+    local count = active_count()
+    if actor_alive() then
+        pcall(function()
+            db.actor:give_game_news(
+                "HOSTILE FPV DEBUG MAP",
+                string.format("Marker refresh requested for %d active hostile FPV(s). MCM map debug must be enabled.", count),
+                "ui_inGame2_PD_Burer", 0, 3500
+            )
+        end)
+    end
+    return count
+end
+
+function hostile_count()
+    return active_count()
+end
+
+function debug_give_chuyka()
+    if not actor_alive() then return false end
+    local ok, obj = pcall(function()
+        return alife():create(
+            CHUYKA_SECTION,
+            db.actor:position(),
+            db.actor:level_vertex_id(),
+            db.actor:game_vertex_id(),
+            db.actor:id()
+        )
+    end)
+    chuyka_inventory_refresh_at = 0
+    return ok and obj ~= nil
+end
+
+function debug_chuyka_status()
+    local now = time_global()
+    local has = actor_has_chuyka(now)
+    local dist
+    local target_name
+    if chuyka_mode == CHUYKA_PLAYER_MODE then
+        dist = nearest_player_drone_distance(now)
+        target_name = "player FPV"
+    else
+        dist = nearest_hostile_fpv_distance()
+        target_name = "hostile FPV"
+    end
+    if actor_alive() then
+        local text = has and "Chuyka 3.0: inventory OK" or "Chuyka 3.0: NOT in inventory"
+        if dist then text = text .. string.format(" | nearest %s %.1f m", target_name, dist)
+        else text = text .. string.format(" | no %s drone tracked", target_name) end
+        pcall(function()
+            db.actor:give_game_news("CHUYKA 3.0 DEBUG", text, "ui_inGame2_PD_Burer", 0, 3500)
+        end)
+    end
+    return has, dist
+end
+function on_game_start()
+    local now = time_global()
+    last_spawn_interval_ms = hostile_spawn_interval_ms()
+    last_max_active = hostile_max_active()
+    last_enabled = monolith_enabled()
+    next_spawn_check = now + last_spawn_interval_ms
+
+    RegisterScriptCallback("bullet_on_hit", hostile_bullet_hit)
+    RegisterScriptCallback("physic_object_on_hit_callback", hostile_physic_hit)
+    RegisterScriptCallback("actor_on_update", actor_update)
+    RegisterScriptCallback("game_object_on_net_spawn", on_spawn)
+    RegisterScriptCallback("on_before_level_changing", function() clear_all(false) end)
+    RegisterScriptCallback("actor_on_before_death", function() clear_all(true) end)
+    RegisterScriptCallback("actor_on_net_destroy", function() clear_all(false) end)
+end

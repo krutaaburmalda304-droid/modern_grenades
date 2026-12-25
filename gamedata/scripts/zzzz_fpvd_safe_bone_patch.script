@@ -1,0 +1,59 @@
+-- FPV Drone / Anomaly 1.5.3 + Modded Exes compatibility patch.
+--
+-- Several stock AI scripts call utils_obj.safe_bone_pos(obj, "bip01_spine") on
+-- mutants. Some mutant skeletons (e.g. chimera/gigant variants) do not expose
+-- that stalker bone. The stock helper converts a missing bone to an empty name
+-- and then calls bone_position(""). Newer Modded Exes reports that fallback as
+-- an error + Lua stack trace every time, producing heavy log spam during combat.
+--
+-- Keep normal behavior for real bones. For a missing/invalid bone, use the
+-- object's world position directly and never call bone_position with an invalid
+-- id. This fixes callers in rx_ff, xr_corpse_detection, xrs_facer, xr_camper,
+-- etc. without replacing any of those core scripts.
+
+if utils_obj and utils_obj.safe_bone_pos and not utils_obj._fpvd_safe_bone_patch then
+    local INVALID_BONE_ID = 65535
+
+    local function object_position_fallback(obj)
+        if not obj then
+            return vector():set(0, 0, 0)
+        end
+
+        local ok, pos = pcall(function() return obj:position() end)
+        if ok and pos then
+            return vector():set(pos)
+        end
+
+        return vector():set(0, 0, 0)
+    end
+
+    local function patched_safe_bone_pos(obj, bone)
+        if not obj then
+            return vector():set(0, 0, 0)
+        end
+
+        local bone_id = nil
+        if type(bone) == "number" then
+            bone_id = bone
+        else
+            local ok, id = pcall(function() return obj:get_bone_id(bone or "") end)
+            if ok then bone_id = tonumber(id) end
+        end
+
+        -- Missing bone: do NOT call bone_position("") / bone_position(65535).
+        -- Modded Exes logs a full stack trace for that fallback.
+        if bone_id == nil or bone_id < 0 or bone_id == INVALID_BONE_ID then
+            return object_position_fallback(obj)
+        end
+
+        local ok, pos = pcall(function() return obj:bone_position(bone_id) end)
+        if ok and pos then
+            return pos
+        end
+
+        return object_position_fallback(obj)
+    end
+
+    utils_obj.safe_bone_pos = patched_safe_bone_pos
+    utils_obj._fpvd_safe_bone_patch = true
+end

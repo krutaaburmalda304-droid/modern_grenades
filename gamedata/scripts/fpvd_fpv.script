@@ -1,0 +1,2271 @@
+-- Physical FPV drone for Anomaly 1.5.3 + Modded Exes.
+-- FPV Drone HUD Update 2026.9.25.1: assisted physics flight and analog video effects.
+-- Enemy extension: Monolith hostile FPV drones use the same physical hit/damage pipeline.
+-- Radio/thermal/PDA3 extension: obstruction-aware video link, thermal camera and player-drone PDA tracking.
+
+local flight = nil
+local cooldown = 0
+local spawning_drone = false
+local shutdown_sound = nil
+local pending_blasts = {}
+local pending_destroy = {}
+local world_hull_cache = {}
+local last_hit_fingerprint = {}
+local bullet_hits = {}
+local physics_hits = {}
+local queue_world_destroy = nil
+local actor_body_visible = false
+local pilot_anim_active = false
+local settings = {
+    npc_reactions = true,
+    infinite_battery = false,
+    battery_drain = 1.0,
+    mouse_sensitivity = 1.0,
+    invert_mouse = false,
+    player_max_distance = 750,
+    player_unlimited_distance = false,
+}
+local settings_refresh_at = 0
+GUI = nil
+
+local function as_bool(value, default)
+    if value == nil then return default end
+    return not (value == false or value == 0 or value == "0" or value == "false")
+end
+
+local function refresh_settings(force)
+    local now = time_global and time_global() or 0
+    if not force and now < settings_refresh_at then return settings end
+    settings_refresh_at = now + 1000
+    if ui_mcm and ui_mcm.get then
+        for key, default in pairs(settings) do
+            local ok, value = pcall(ui_mcm.get, "fpvd_fpv/" .. key)
+            if ok and value ~= nil then settings[key] = value else settings[key] = default end
+        end
+    end
+    settings.npc_reactions = as_bool(settings.npc_reactions, true)
+    settings.infinite_battery = as_bool(settings.infinite_battery, false)
+    settings.battery_drain = math.max(0.1, math.min(5, tonumber(settings.battery_drain) or 1))
+    settings.mouse_sensitivity = math.max(0.25, math.min(2.5, tonumber(settings.mouse_sensitivity) or 1))
+    settings.invert_mouse = settings.invert_mouse == true or settings.invert_mouse == 1 or settings.invert_mouse == "true"
+    settings.player_unlimited_distance = settings.player_unlimited_distance == true or
+        settings.player_unlimited_distance == 1 or settings.player_unlimited_distance == "1" or
+        settings.player_unlimited_distance == "true"
+    settings.player_max_distance = math.max(50, math.min(1000, tonumber(settings.player_max_distance) or 750))
+    return settings
+end
+
+local DRONE_SECTION = "fpvd_fpv_world"
+local ITEM_SECTION = "fpvd_trade_drone"
+local THERMAL_ITEM_SECTION = "fpvd_trade_drone_thermal"
+local THERMAL_WORLD_SECTION = "fpvd_fpv_world_thermal"
+local ITEM_IED_SECTION = "fpvd_trade_drone_ied"
+local ITEM_IED_RPG_SECTION = "fpvd_trade_drone_ied_rpg"
+local BATTERY_SECTION = "batteries_dead"
+local WORLD_IED_SECTION = "fpvd_fpv_world_ied"
+local WORLD_IED_RPG_SECTION = "fpvd_fpv_world_ied_rpg"
+
+local ITEM_TO_WORLD = {
+    [ITEM_SECTION] = DRONE_SECTION,
+    [THERMAL_ITEM_SECTION] = THERMAL_WORLD_SECTION,
+    [ITEM_IED_SECTION] = WORLD_IED_SECTION,
+    [ITEM_IED_RPG_SECTION] = WORLD_IED_RPG_SECTION,
+}
+local ITEM_TO_PAYLOAD = {
+    [ITEM_IED_SECTION] = "ied_new",
+    [ITEM_IED_RPG_SECTION] = "ied_rpg_new",
+}
+local PAYLOAD_TO_ITEM = {
+    ["ied_new"] = ITEM_IED_SECTION,
+    ["ied_rpg_new"] = ITEM_IED_RPG_SECTION,
+}
+local EXPLOSIVE_TO_ARMED = {
+    ["ied_new"] = ITEM_IED_SECTION,
+    ["ied_rpg_new"] = ITEM_IED_RPG_SECTION,
+}
+local ARMED_TO_EXPLOSIVE = {
+    [ITEM_IED_SECTION] = "ied_new",
+    [ITEM_IED_RPG_SECTION] = "ied_rpg_new",
+}
+local WORLD_SECTIONS = {
+    [DRONE_SECTION] = true,
+    [THERMAL_WORLD_SECTION] = true,
+    [WORLD_IED_SECTION] = true,
+    [WORLD_IED_RPG_SECTION] = true,
+}
+local PLAYER_WORLD_SECTIONS = {
+    [DRONE_SECTION] = true,
+    [THERMAL_WORLD_SECTION] = true,
+    [WORLD_IED_SECTION] = true,
+    [WORLD_IED_RPG_SECTION] = true,
+}
+local PAYLOAD_THRUST_SCALE = {
+    ["ied_new"] = 0.92,
+    ["ied_rpg_new"] = 0.84,
+}
+local PAYLOAD_LABEL = {
+    ["ied_new"] = "IED",
+    ["ied_rpg_new"] = "RPG-IED",
+}
+local PAYLOAD_TO_BLAST_SECTION = {
+    ["ied_new"] = "fpvd_fpv_blast_ied",
+    ["ied_rpg_new"] = "fpvd_fpv_blast_ied_rpg",
+}
+local MAX_RANGE = 750
+local DURATION = 120000
+local DRONE_RADIUS = 0.26
+local DRONE_HP = 1.0
+local PSTOR_HULL = "fpvd_fpv_hull"
+-- Scaled quadcopter reaches 0.231m forward; keep the lens outside the nose.
+local CAMERA_FORWARD = 0.30
+local CAMERA_UP = 0.075
+local CAMERA_SKIN = 0.018
+-- Floor-aligned mesh with a slightly padded collision box.
+local DEPLOY_CLEARANCE = 0.18
+
+-- Positional audio. Startup/shutdown are one-shots; the motor loop is always
+-- attached to the actual world chassis and fades almost silent when the drone
+-- is not translating. This avoids a fake UI-only sound at the actor/camera.
+local MOTOR_IDLE_VOLUME = 0.10
+local MOTOR_MOVE_VOLUME = 0.34
+local MOTOR_BOOST_BONUS = 0.06
+local MOTOR_MIN_AUDIBLE_SPEED = 0.15
+
+-- Assisted flight keeps movement on the physical X-Ray shell. Short input taps
+-- request a careful pace; held input builds to cruise speed. Wall approach
+-- probes reduce only the blocked movement axis, leaving sideways escape free.
+local GRAVITY = 9.81
+local MAX_THRUST_ACCEL = 26.5
+local HOVER_THROTTLE = GRAVITY / MAX_THRUST_ACCEL
+local BOOST_TILT = math.rad(42)
+local ATTITUDE_RESPONSE = 10.0
+local MAX_HORIZONTAL_SPEED = 16.0
+local BOOST_HORIZONTAL_SPEED = 26.0
+local PRECISION_HORIZONTAL_SPEED = 4.8
+local MAX_VERTICAL_SPEED = 10.0
+local MOVE_RAMP_SECONDS = 0.70
+local OBSTACLE_CLEARANCE = DRONE_RADIUS + 0.35
+local MOUSE_YAW_SENS = 0.0034
+local KEYBOARD_YAW_RATE = 2.0
+local YAW_RESPONSE = 22.0
+local VIEW_PITCH_SENS = 0.0018
+local VIEW_PITCH_LIMIT = math.rad(40)
+
+-- Camera dynamics. Keep these deliberately subtle: the assisted controller stays
+-- readable and arcade-friendly, while acceleration, braking and yaw changes leave
+-- a small amount of optical inertia. Deterministic high-frequency micro-motion
+-- suggests motor vibration without random camera snapping or constant screen shake.
+local CAMERA_INERTIA_RESPONSE = 7.5
+local CAMERA_ACCEL_PITCH_SCALE = 0.00105
+local CAMERA_ACCEL_ROLL_SCALE = 0.00125
+local CAMERA_YAW_LAG_SCALE = 0.011
+local CAMERA_PITCH_INERTIA_LIMIT = math.rad(1.35)
+local CAMERA_ROLL_INERTIA_LIMIT = math.rad(1.65)
+local CAMERA_YAW_INERTIA_LIMIT = math.rad(1.10)
+local CAMERA_VIB_IDLE = math.rad(0.025)
+local CAMERA_VIB_SPEED = math.rad(0.095)
+local CAMERA_VIB_BOOST = math.rad(0.075)
+local CAMERA_POS_SWAY = 0.0018
+local CAMERA_POS_BOB = 0.0013
+
+-- Assisted-flight tuning. These are velocity/acceleration targets applied directly
+-- on top of the physical shell so walls, floors and dynamic props keep
+-- native collision response.
+local ASSIST_MOVE_RESPONSE = 3.4
+local ASSIST_BRAKE_RESPONSE = 7.0
+local ASSIST_EMERGENCY_BRAKE_RESPONSE = 9.0
+local ASSIST_MOVE_ACCEL = 21.0
+local ASSIST_BOOST_ACCEL = 31.0
+local ASSIST_PRECISION_ACCEL = 11.0
+local ASSIST_BRAKE_ACCEL = 32.0
+local ASSIST_EMERGENCY_BRAKE_ACCEL = 42.0
+local ASSIST_CLIMB_SPEED = 6.5
+local ASSIST_DESCEND_SPEED = 5.0
+local ASSIST_VERTICAL_RESPONSE = 5.0
+local ASSIST_VERTICAL_BRAKE_RESPONSE = 7.0
+local ASSIST_VERTICAL_ACCEL = 16.0
+local ASSIST_THROTTLE_OFFSET = 0.18
+
+-- Continuous physics integration runs via set_fastcall / actor_on_update using
+-- clamped dt (0.001..0.033) and exponential velocity decay (exp(-drag * dt)).
+local MAX_VELOCITY_ACCEL = 45.0
+local RANGE_RETURN_ACCEL = 10.0
+local MAX_ANGULAR_YAW_SPEED = 12.0
+
+-- alife():create returns a server object before level.object_by_id() is guaranteed
+-- to exist. Treat that interval as SPAWNING instead of a lost drone.
+local PHYSICAL_SPAWN_GRACE_MS = 5000
+local DETONATION_ARM_MS = 180
+local DETONATION_TIMEOUT_MS = 4000
+local POST_DETONATION_SIGNAL_MS = 2600
+local POST_DETONATION_NOISE_STEP_MS = 55
+
+-- Analog-style 5.8 GHz video simulation. Distance alone is not enough: a ray from
+-- the operator to the airframe also penalizes buildings/terrain between them.
+local SIGNAL_REFRESH_MS = 110
+local SIGNAL_FADE_START = 0.35
+local SIGNAL_BLOCK_FADE_START = 0.30
+local SIGNAL_CRITICAL = 0.16
+local SIGNAL_WEAK = 0.42
+local SIGNAL_GOOD = 0.72
+
+-- PDA 3.0 map telemetry. `circle_small_green` is a registered map location type
+-- (not a raw sprite), so it is safe with map_add_object_spot().
+local PDA3_SECTION = "device_pda_3"
+local PLAYER_DRONE_MAP_SPOT = "circle_small_green"
+local PLAYER_DRONE_MAP_REFRESH_MS = 750
+local player_drone_map_refresh_at = 0
+local player_drone_map_marked = {}
+
+local function effective_max_range(f)
+    local cfg = refresh_settings(false)
+    local range = cfg.player_unlimited_distance and math.huge or (cfg.player_max_distance or MAX_RANGE)
+    if f then
+        f.effective_max_range = range
+    end
+    return range
+end
+
+-- Custom OGF is authored flat, Y-up, with its base at the floor.
+local MODEL_PITCH_OFFSET = 0
+
+
+-- The reference third-person-dialog addon uses the Modded Exes console switch
+-- `show_actor_body 1` while a custom camera is active. Reuse that mechanism
+-- instead of spawning an NPC clone: it renders the actual actor visual/outfit at
+-- the launch position and avoids duplicate actor AI/inventory/state.
+local function set_actor_body_visible(enable)
+    enable = enable and true or false
+    if actor_body_visible == enable then return end
+
+    local ok = pcall(function()
+        local console = get_console and get_console() or nil
+        if console then
+            console:execute("show_actor_body " .. (enable and "1" or "0"))
+        end
+    end)
+
+    if ok then actor_body_visible = enable end
+end
+
+-- Modded Exes added support for loading actor animation OMFs from
+-- gamedata/meshes/actors/modded_stalker_animations in the March 2026 build.
+-- Older executables assert in CKinematicsAnimated when asked for an unloaded
+-- cycle, and Lua pcall cannot catch that engine-level assertion.
+local function pilot_animation_supported()
+    local version = MODDED_EXES_VERSION
+    if not version and type(get_modded_exes_version) == "function" then
+        local ok, value = pcall(get_modded_exes_version)
+        if ok then version = value end
+    end
+    return (tonumber(version) or 0) >= 20260316
+end
+
+local PILOT_ANIM = "third_person_idle_1"
+local PILOT_ANIM_EVENT = "fpvd_fpv_pilot_anim"
+local PILOT_ANIM_EVENT_KEY = "idle"
+local PILOT_ANIM_PERIOD = 1.85
+
+local function pilot_animation_timer()
+    if not flight or not actor_body_visible or not db.actor or not db.actor:alive() or
+       not pilot_animation_supported() then
+        pilot_anim_active = false
+        return true
+    end
+
+    db.actor:play_cycle(PILOT_ANIM)
+    if ResetTimeEvent then
+        ResetTimeEvent(PILOT_ANIM_EVENT, PILOT_ANIM_EVENT_KEY, PILOT_ANIM_PERIOD)
+    end
+    return false
+end
+
+local function start_pilot_animation()
+    if pilot_anim_active or not db.actor or not pilot_animation_supported() then return end
+    pilot_anim_active = true
+    db.actor:play_cycle(PILOT_ANIM)
+    if CreateTimeEvent then
+        CreateTimeEvent(PILOT_ANIM_EVENT, PILOT_ANIM_EVENT_KEY, PILOT_ANIM_PERIOD, pilot_animation_timer)
+    end
+end
+
+local function stop_pilot_animation()
+    pilot_anim_active = false
+    if RemoveTimeEvent then
+        pcall(function() RemoveTimeEvent(PILOT_ANIM_EVENT, PILOT_ANIM_EVENT_KEY) end)
+    end
+end
+
+local function clamp(v, lo, hi)
+    if math.clamp then
+        return math.clamp(v, lo, hi)
+    end
+    return math.max(lo, math.min(hi, v))
+end
+
+local function approach(cur, target, response, dt)
+    local t = clamp(response * dt, 0, 1)
+    return cur + (target - cur) * t
+end
+
+local function read_item_condition(obj)
+    if not obj then return 1.0 end
+    local ok, cond = pcall(function() return obj:condition() end)
+    if ok and cond then return clamp(cond, 0.0, 1.0) end
+    return 1.0
+end
+
+local function persist_world_hull(obj, hp)
+    if not obj then return end
+    local id = obj:id()
+    local value = clamp(tonumber(hp) or 1.0, 0.0, 1.0)
+
+    -- Runtime cache is authoritative while the object is online.  pstor is a
+    -- persistence mirror only; some physic-object stacks do not make pstor writes
+    -- immediately visible between rapid consecutive hit callbacks.
+    world_hull_cache[id] = value
+
+    if xr_logic and db.storage[id] then
+        pcall(function()
+            xr_logic.pstor_store(obj, PSTOR_HULL, value)
+        end)
+    end
+end
+
+local function read_world_hull(obj)
+    if not obj then return 1.0 end
+    local id = obj:id()
+    local cached = world_hull_cache[id]
+    if cached ~= nil then return clamp(cached, 0.0, 1.0) end
+
+    local hp = 1.0
+    if xr_logic and db.storage[id] then
+        local ok, stored = pcall(function()
+            return xr_logic.pstor_retrieve(obj, PSTOR_HULL, 1.0)
+        end)
+        if ok and stored ~= nil then hp = tonumber(stored) or 1.0 end
+    end
+
+    hp = clamp(hp, 0.0, 1.0)
+    world_hull_cache[id] = hp
+    return hp
+end
+
+-- Exported for the recovery helper.
+function get_world_condition(obj)
+    return read_world_hull(obj)
+end
+
+local function forward_vector(yaw, pitch)
+    return vector():set(
+        -math.sin(yaw) * math.cos(pitch),
+        math.sin(pitch),
+        math.cos(yaw) * math.cos(pitch)
+    )
+end
+
+local function camera_position(f, world)
+    -- v1.1.9: first lift the optical anchor ABOVE the physical pivot, then do
+    -- the short forward clamp from that elevated point. Previously the clamp ray
+    -- started at the low chassis pivot; when resting on uneven ground that could
+    -- pull the camera back toward/under the terrain surface.
+    local anchor = vector():set(f.pos)
+    local sy, cy = math.sin(f.yaw), math.cos(f.yaw)
+    local sp, cp = math.sin(f.pitch), math.cos(f.pitch)
+    local sr, cr = math.sin(f.roll), math.cos(f.roll)
+    local body_up = vector():set(sy * sp * cr - cy * sr, cp * cr, -cy * sp * cr - sy * sr)
+    anchor:mad(body_up, CAMERA_UP + (f.camera_pos_up or 0))
+    -- A millimetre-scale lateral float makes acceleration feel physical while the
+    -- regular camera ray still handles the actual nose/level collision clamp.
+    local horizontal_right = vector():set(cy, 0, sy)
+    anchor:mad(horizontal_right, f.camera_pos_right or 0)
+
+    local desired = vector():set(anchor)
+    desired:mad(forward_vector(f.yaw, f.pitch), CAMERA_FORWARD)
+
+    local delta = vector():sub(desired, anchor)
+    local dist = delta:magnitude()
+    if dist <= 0.001 or not f.ray then return desired end
+    delta:normalize()
+
+    f.ray:set_flags(RQ_BOTH)
+    f.ray:set_position(anchor)
+    f.ray:set_direction(delta)
+    f.ray:set_range(dist + CAMERA_SKIN)
+    if world then f.ray:set_ignore_object(world) end
+    local ok = pcall(function() f.ray:query() end)
+    if ok then
+        local hit = f.ray:get_distance()
+        if hit and hit > 0 and hit < dist + CAMERA_SKIN then
+            return vector():set(anchor):mad(delta, math.max(0.0, hit - CAMERA_SKIN))
+        end
+    end
+    return desired
+end
+
+local function camera_direction(f, video_pitch, video_roll)
+    return vector():set(
+        f.yaw + (f.camera_yaw_offset or 0),
+        f.pitch + (f.view_pitch or 0) + (f.camera_pitch_offset or 0) + (video_pitch or 0),
+        f.roll + (f.camera_roll_offset or 0) + (video_roll or 0)
+    )
+end
+
+-- Clear per-object state when a world drone is recovered or released.
+function forget_world_object(id)
+    if not id then return end
+    world_hull_cache[id] = nil
+    last_hit_fingerprint[id] = nil
+    bullet_hits[id] = nil
+    physics_hits[id] = nil
+end
+
+local function release_world_object(id)
+    if not id then return end
+    forget_world_object(id)
+    local se = alife():object(id)
+    if se then
+        alife():release(se, true)
+    end
+end
+
+local function release_world_object_to_physics(id, pos)
+    local world = id and level.object_by_id(id) or nil
+    if not world then return false end
+
+    -- Do NOT force_set_position here. During active flight the physical shell is
+    -- authoritative, so its current position is already the exact disconnect
+    -- position. Waking the shell lets gravity and contacts continue naturally.
+    pcall(function()
+        local shell = world:get_physics_shell()
+        if shell then shell:unfreeze() end
+    end)
+
+    return true
+end
+
+local function release_attackers()
+    fpvd_drone_defense.release_kind("player")
+end
+
+local show_msg
+
+function menu(obj)
+    local sec = obj and obj:section() or nil
+    if sec and ITEM_TO_PAYLOAD[sec] then
+        return "Pilot armed physical FPV drone"
+    end
+    return "Pilot physical FPV drone"
+end
+
+local function actor_inventory_object(section)
+    if not db.actor or not section then return nil end
+    return db.actor:object(section)
+end
+
+local function consume_inventory_object(obj)
+    if not obj then return false end
+    local se = alife():object(obj:id())
+    if not se then return false end
+    alife():release(se, true)
+    return true
+end
+
+function recharge_menu(obj)
+    if not obj or not ITEM_TO_WORLD[obj:section()] then return end
+    if read_item_condition(obj) >= 0.999 then return end
+    return "Recharge drone with battery"
+end
+
+function recharge(obj)
+    if not obj or not db.actor or not ITEM_TO_WORLD[obj:section()] then return end
+    if read_item_condition(obj) >= 0.999 then
+        show_msg("Drone is already fully charged.")
+        return
+    end
+
+    local battery = db.actor:object(BATTERY_SECTION)
+    if not battery then
+        show_msg("A dead battery is required to recharge this drone.")
+        return
+    end
+    if not consume_inventory_object(battery) then
+        show_msg("Could not consume the battery.")
+        return
+    end
+
+    pcall(function() obj:set_condition(1.0) end)
+    pcall(function() alife_process_item(obj:section(), obj:id(), {cond = 1.0}) end)
+    show_msg("Drone battery refilled.")
+end
+
+function attach_payload_menu(obj)
+    return "Attach to FPV drone"
+end
+
+function attach_payload(obj)
+    if not obj or not db.actor then return end
+    local explosive_section = obj:section()
+    local armed_section = EXPLOSIVE_TO_ARMED[explosive_section]
+    if not armed_section then return end
+
+    local drone = actor_inventory_object(ITEM_SECTION)
+    if not drone then
+        show_msg("An unarmed FPV drone is required in your inventory.")
+        return
+    end
+
+    -- Consume the exact two inventory objects and replace them with one combined
+    -- representation. Preserve the drone hull through the conversion so the
+    -- inventory condition bar remains authoritative.
+    local drone_cond = read_item_condition(drone)
+    if not consume_inventory_object(obj) then
+        show_msg("Could not attach the explosive payload.")
+        return
+    end
+    if not consume_inventory_object(drone) then
+        -- Very rare race: put the explosive back rather than silently eat it.
+        alife_create_item(explosive_section, db.actor)
+        show_msg("Could not attach the explosive payload.")
+        return
+    end
+
+    alife_create_item(armed_section, db.actor, {cond = drone_cond})
+    show_msg(explosive_section == "ied_rpg_new" and
+        "RPG IED attached to the FPV drone." or
+        "IED attached to the FPV drone.")
+end
+
+function detach_payload_menu(obj)
+    return "Detach explosive payload"
+end
+
+function detach_payload(obj)
+    if not obj or not db.actor then return end
+    local explosive_section = ARMED_TO_EXPLOSIVE[obj:section()]
+    if not explosive_section then return end
+
+    local drone_cond = read_item_condition(obj)
+    if not consume_inventory_object(obj) then
+        show_msg("Could not detach the explosive payload.")
+        return
+    end
+    alife_create_item(ITEM_SECTION, db.actor, {cond = drone_cond})
+    alife_create_item(explosive_section, db.actor)
+    show_msg("Explosive payload detached from the FPV drone.")
+end
+
+-- Public helper used by the pickup compatibility script. Any fpvd_fpv_world that
+-- is not this id is a recoverable field drone and may be picked up.
+function is_active_world_object(id)
+    return flight ~= nil and flight.obj_id == id
+end
+
+show_msg = function(text)
+    if text and actor_menu and actor_menu.set_msg then
+        actor_menu.set_msg(1, text)
+    end
+end
+
+local function actor_has_pda3()
+    if not db.actor then return false end
+    local ok, item = pcall(function() return db.actor:object(PDA3_SECTION) end)
+    return ok and item ~= nil
+end
+
+local function remove_player_drone_map_marker(id)
+    if not id then return end
+    if player_drone_map_marked[id] then
+        pcall(function() level.map_remove_object_spot(id, PLAYER_DRONE_MAP_SPOT) end)
+        player_drone_map_marked[id] = nil
+    end
+end
+
+function clear_player_drone_marker(id)
+    remove_player_drone_map_marker(id)
+end
+
+local function clear_player_drone_map_markers()
+    for id, _ in pairs(player_drone_map_marked) do
+        pcall(function() level.map_remove_object_spot(id, PLAYER_DRONE_MAP_SPOT) end)
+    end
+    player_drone_map_marked = {}
+end
+
+local function update_player_drone_map_markers()
+    local now = time_global()
+    if now < player_drone_map_refresh_at then return end
+    -- Avoid periodic full-world scans during active FPV flight; track active and known IDs directly.
+    local flying = flight and flight.phase == "flying"
+    player_drone_map_refresh_at = now + (flying and 1500 or PLAYER_DRONE_MAP_REFRESH_MS)
+
+    if not db.actor or not db.actor:alive() or not actor_has_pda3() then
+        clear_player_drone_map_markers()
+        return
+    end
+
+    local function sync_marker(obj, seen)
+        local id = obj:id()
+        seen[id] = true
+        local dist = obj:position():distance_to(db.actor:position())
+        local hint = string.format("FPV drone | %dm", math.floor(dist + 0.5))
+        local has = false
+        local ok_has, result = pcall(function()
+            return level.map_has_object_spot(id, PLAYER_DRONE_MAP_SPOT)
+        end)
+        if ok_has then has = result ~= nil and result ~= 0 and result ~= false end
+        if not has then
+            pcall(function() level.map_add_object_spot(id, PLAYER_DRONE_MAP_SPOT, hint) end)
+        else
+            pcall(function() level.map_change_spot_hint(id, PLAYER_DRONE_MAP_SPOT, hint) end)
+        end
+        player_drone_map_marked[id] = true
+    end
+
+    local seen = {}
+    if not flying and game_objects_iter then
+        for obj in game_objects_iter() do
+            local ok_sec, sec = pcall(function() return obj:section() end)
+            if ok_sec and PLAYER_WORLD_SECTIONS[sec] then
+                sync_marker(obj, seen)
+            end
+        end
+    else
+        for id, _ in pairs(player_drone_map_marked) do
+            local obj = level.object_by_id(id)
+            if obj then sync_marker(obj, seen) end
+        end
+        if flight and flight.obj_id then
+            local obj = level.object_by_id(flight.obj_id)
+            if obj then sync_marker(obj, seen) end
+        end
+    end
+
+    for id, _ in pairs(player_drone_map_marked) do
+        if not seen[id] then remove_player_drone_map_marker(id) end
+    end
+end
+
+local function update_radio_link(f, world, now)
+    if not f or not world or not db.actor then return 1.0 end
+    if now < (f.next_signal_update or 0) then return f.signal_quality or 1.0 end
+    f.next_signal_update = now + SIGNAL_REFRESH_MS
+
+    local actor_pos = vector():set(db.actor:position())
+    actor_pos.y = actor_pos.y + 1.35
+    local drone_pos = vector():set(f.pos)
+    drone_pos.y = drone_pos.y + 0.03
+    local delta = vector():sub(drone_pos, actor_pos)
+    local distance = delta:magnitude()
+
+    local max_range = effective_max_range(f)
+    -- Fade over the selected range, including MCM overrides. A fixed 200 m
+    -- interference curve made a 1000 m drone noisy long before its range cap.
+    local normalized = clamp(distance / max_range, 0.0, 1.0)
+    local distance_fade = clamp((normalized - SIGNAL_FADE_START) /
+        (1.0 - SIGNAL_FADE_START), 0.0, 1.0)
+    local target = 1.0 - math.pow(distance_fade, 1.35)
+
+    local blocked = false
+    if distance > 1.0 and f.signal_ray then
+        delta:normalize()
+        local ray = f.signal_ray
+        ray:set_flags(RQ_BOTH)
+        ray:set_position(actor_pos)
+        ray:set_direction(delta)
+        ray:set_range(distance)
+        pcall(function() ray:set_ignore_object(db.actor) end)
+        local ok = pcall(function() ray:query() end)
+        local hit = ok and ray:get_distance() or 0
+        blocked = hit and hit > 0.05 and hit < distance - 0.65
+    end
+
+    if blocked then
+        -- Obstruction matters progressively as the drone uses more of its
+        -- configured range, rather than applying a fixed distant penalty.
+        local block_fade = clamp((normalized - SIGNAL_BLOCK_FADE_START) /
+            (1.0 - SIGNAL_BLOCK_FADE_START), 0.0, 1.0)
+        target = target * (1.0 - 0.54 * block_fade)
+        f.signal_blocked_since = f.signal_blocked_since or now
+        local blocked_for = now - f.signal_blocked_since
+        if blocked_for > 900 then target = target * (1.0 - 0.12 * block_fade) end
+    else
+        f.signal_blocked_since = nil
+    end
+
+    -- Hull damage also harms the antenna/video transmitter, but obstruction and
+    -- range remain the main source of degradation.
+    local hull = clamp((f.hp or DRONE_HP) / DRONE_HP, 0.0, 1.0)
+    target = target * (0.82 + 0.18 * hull)
+    target = clamp(target, 0.02, 1.0)
+
+    local previous = f.signal_quality or 1.0
+    local blend = blocked and 0.56 or 0.34
+    f.signal_quality = previous + (target - previous) * blend
+    f.signal_blocked = blocked
+    f.signal_distance = distance
+    f.signal_max_range = max_range
+    return f.signal_quality
+end
+
+local function video_frame_interval_ms(f)
+    local q = f.signal_quality or 1.0
+    if q >= 0.82 then return 0 end
+    if q >= SIGNAL_GOOD then return 24 end
+    if q >= SIGNAL_WEAK then return 46 end
+    if q >= SIGNAL_CRITICAL then return 86 end
+    return 145
+end
+
+local function play_positional_oneshot(path, pos)
+    if not db.actor or not pos then return nil end
+    local snd = sound_object(path)
+    snd:play_at_pos(db.actor, pos, 0, sound_object.s3d)
+    return snd
+end
+
+local function update_motor_audio(f, speed, boost)
+    if not f or not f.motor_sound then return end
+
+    -- Movement volume follows measured physical speed, not the input keys. This
+    -- means the motor remains audible while the chassis is coasting/falling and
+    -- gets quieter when it is actually stationary. Throttle adds a small idle
+    -- component so hovering never becomes completely silent.
+    local motion = clamp((speed - MOTOR_MIN_AUDIBLE_SPEED) / 9.0, 0.0, 1.0)
+    local throttle_component = clamp(f.throttle or 0, 0, 1) * 0.24
+    local volume = MOTOR_IDLE_VOLUME + motion * MOTOR_MOVE_VOLUME + throttle_component
+    if boost then volume = volume + MOTOR_BOOST_BONUS end
+
+    -- Let the dedicated startup sample own the first second instead of having
+    -- the loop instantly appear underneath it at full level.
+    local startup_mix = clamp((time_global() - (f.started or time_global())) / 1400.0, 0.05, 1.0)
+    f.motor_sound.volume = clamp(volume * startup_mix, 0.005, 0.80)
+
+    -- The supplied quadcopter recording already contains realistic motor texture,
+    -- so keep runtime pitch modulation intentionally narrow. Throttle is the main
+    -- driver; translational speed only adds a small load component.
+    pcall(function()
+        f.motor_sound.frequency = clamp(0.92 + (f.throttle or 0) * 0.16 + motion * 0.04 + (boost and 0.03 or 0), 0.92, 1.16)
+    end)
+
+    if f.motor_sound.set_position then f.motor_sound:set_position(f.pos) end
+end
+
+local fpv_hidden_models = {}
+local function set_drone_render_visible(id, visible)
+    if not id then return end
+    local obj = level.object_by_id(id)
+    if visible then
+        if obj and fpv_hidden_models[id] then
+            obj:reset_shader(0, false)
+        end
+        fpv_hidden_models[id] = nil
+    elseif obj and not fpv_hidden_models[id] then
+        -- Render-only material override, applied to all mesh children.
+        -- Keep bones, physics shell and AI visibility geometry unchanged.
+        obj:set_shader(0, "fpvd_fpv_hidden", nil, false)
+        fpv_hidden_models[id] = true
+    end
+end
+
+function stop(reason, shot_down)
+    if not flight then
+        stop_pilot_animation()
+        set_actor_body_visible(false)
+        return
+    end
+    local old = flight
+    flight = nil
+    old.fastcall_controller = nil
+    old.keys = {}
+    -- Restore the world model whenever FPV control ends.  Visibility is a
+    -- client-side render toggle; physics, collision and NPC targeting remain
+    -- active while the player is piloting.
+    set_drone_render_visible(old.obj_id, true)
+    stop_pilot_animation()
+    set_actor_body_visible(false)
+
+    if old.start_sound then old.start_sound:stop() end
+    if old.motor_sound then old.motor_sound:stop() end
+
+    -- A clean disconnect/timeout powers the motors down at the drone itself.
+    -- A destroyed drone does not play the orderly shutdown spool-down.
+    if not shot_down and old.pos then
+        if shutdown_sound then shutdown_sound:stop() end
+        shutdown_sound = play_positional_oneshot("fpvd\\fpv_shutdown", old.pos)
+    end
+
+    release_attackers()
+    level.remove_cam_custom_position_direction()
+    if GUI then GUI:HideDialog() end
+    Unregister_UI("FPVDroneUI")
+
+    -- Persist the current hull into the physical object's saved logic data before
+    -- releasing control. bind_physic_object serializes xr_logic pstor, so damaged
+    -- drones keep their condition through save/load and later recovery.
+    local old_world = old.obj_id and level.object_by_id(old.obj_id) or nil
+    if old_world then
+        -- Preserve an empty battery as a zero-charge recoverable drone.
+        persist_world_hull(old_world, old.battery_empty and 0 or old.hp)
+    end
+
+    -- IMPORTANT: never delete/return the drone here. Release the one world object
+    -- back to X-Ray physics. If it is in the air it will fall under gravity, collide
+    -- with the level and settle. The recovery helper converts that same object
+    -- back into one inventory item when the actor recovers it.
+    release_world_object_to_physics(old.obj_id, old.pos)
+
+    cooldown = time_global() + 600
+
+    if reason then
+        show_msg(reason)
+    elseif shot_down then
+        show_msg("FPV link lost. The drone remains at the crash position and can be recovered.")
+    else
+        show_msg("FPV link terminated. Drone left at last position; approach it and press Use to recover.")
+    end
+end
+
+local function spawn_physical_drone(pos, section)
+    local actor = db.actor
+    if not actor then return nil end
+    return alife():create(section or DRONE_SECTION, pos, actor:level_vertex_id(), actor:game_vertex_id())
+end
+
+
+local function spawn_payload_for_detonation(payload_section, pos, world)
+    if not payload_section or not pos or not db.actor then return nil end
+
+    -- Do NOT spawn the inventory IED section here. In Anomaly the carried/placed
+    -- IED representation is not guaranteed to be a CExplosive, so explode() can
+    -- simply log "cannot access class member explode" and leave a mine on the ground.
+    -- The dedicated proxy sections are forced to class II_EXPLO while inheriting
+    -- the matching IED's visual/blast parameters.
+    local blast_section = PAYLOAD_TO_BLAST_SECTION[payload_section]
+    if not blast_section then return nil end
+
+    local lv = db.actor:level_vertex_id()
+    local gv = db.actor:game_vertex_id()
+    if world then
+        pcall(function() lv = world:level_vertex_id() end)
+        pcall(function() gv = world:game_vertex_id() end)
+    end
+
+    local sobj = alife():create(blast_section, pos, lv, gv)
+    if not sobj then return nil end
+
+    pending_blasts[sobj.id] = {
+        section = blast_section,
+        source_payload = payload_section,
+        ready_at = time_global() + DETONATION_ARM_MS,
+        deadline = time_global() + DETONATION_TIMEOUT_MS,
+        fired = false,
+        fired_at = 0,
+    }
+    return sobj
+end
+
+local function update_pending_blasts()
+    local now = time_global()
+    for id, data in pairs(pending_blasts) do
+        local se = alife():object(id)
+        local obj = level.object_by_id(id)
+
+        -- Once the CExplosive disappears from both client and server, the engine
+        -- accepted the explosion event and cleanup is complete.
+        if not se and not obj then
+            pending_blasts[id] = nil
+        elseif now >= data.ready_at then
+            if obj and not data.fired then
+                local ok = pcall(function()
+                    -- For CExplosive the argument is ignored by current X-Ray/
+                    -- Modded Exes implementations; 0 is the conventional immediate
+                    -- detonation form also used by Anomaly mine scripts.
+                    obj:explode(0)
+                end)
+                if ok then
+                    data.fired = true
+                    data.fired_at = now
+                end
+            end
+
+            -- Do not mistake a successful Lua call for a successful blast. The
+            -- old implementation cleared the entry immediately even when the
+            -- target was not actually CExplosive. Keep watching until the object
+            -- is destroyed by its explosion event.
+            if now >= data.deadline then
+                local leftover = alife():object(id)
+                if leftover then alife():release(leftover, true) end
+                pending_blasts[id] = nil
+                if not data.fired then
+                    show_msg("FPV explosive proxy failed to come online.")
+                else
+                    show_msg("FPV explosive proxy did not confirm detonation; object removed.")
+                end
+            end
+        end
+    end
+end
+
+local function detonate_current_payload()
+    if not flight or not flight.payload then
+        show_msg("No explosive payload attached to the FPV drone.")
+        return false
+    end
+
+    local world = level.object_by_id(flight.obj_id)
+    if not world then
+        show_msg("Cannot detonate: physical FPV object is offline.")
+        return false
+    end
+
+    local pos = vector():set(world:position())
+    local payload = flight.payload
+    local drone_id = flight.obj_id
+    local spawned = spawn_payload_for_detonation(payload, pos, world)
+    if not spawned then
+        show_msg("Could not arm the attached explosive for detonation.")
+        return false
+    end
+
+    -- Enter a short dead-video state instead of immediately returning control to
+    -- the actor. The physical chassis is still removed now and the explosive proxy
+    -- performs the real blast after its normal arming delay, but the custom camera
+    -- and FPV UI remain active for a couple of seconds as a frozen, noisy feed.
+    local now = time_global()
+    flight.loss_cam_pos = camera_position(flight, world)
+    flight.loss_cam_dir = camera_direction(flight, 0, 0)
+    flight.phase = "signal_lost"
+    flight.signal_loss_started = now
+    flight.signal_loss_until = now + POST_DETONATION_SIGNAL_MS
+    flight.next_loss_noise_at = 0
+    flight.loss_noise_frame = 0
+    flight.keys = {}
+    flight.throttle = 0
+
+    if flight.start_sound then flight.start_sound:stop() end
+    if flight.motor_sound then flight.motor_sound:stop() end
+    release_attackers()
+
+    -- The drone itself is consumed by the detonation. Keep only the frozen camera
+    -- pose and HUD state while the post-detonation interference is shown.
+    release_world_object(drone_id)
+    return true
+end
+
+local function consume_inventory_drone(obj)
+    return consume_inventory_object(obj)
+end
+
+function launch(obj)
+    if flight or not (db.actor and db.actor:alive()) then return end
+
+    local inv = obj
+    if not inv or not ITEM_TO_WORLD[inv:section()] then
+        inv = db.actor:object(ITEM_IED_RPG_SECTION) or db.actor:object(ITEM_IED_SECTION) or
+            db.actor:object(THERMAL_ITEM_SECTION) or db.actor:object(ITEM_SECTION)
+    end
+    if not inv then return end
+
+    local inventory_section = inv:section()
+    local world_section = ITEM_TO_WORLD[inventory_section]
+    local payload_section = ITEM_TO_PAYLOAD[inventory_section]
+    local initial_hull = read_item_condition(inv)
+
+    if initial_hull <= 0 then
+        show_msg("Drone battery is empty. Recharge it with a dead battery first.")
+        return
+    end
+
+    if time_global() < cooldown then
+        return
+    end
+
+    if not (level.set_cam_custom_position_direction and level.remove_cam_custom_position_direction and ray_pick) then
+        show_msg("FPV flight requires Anomaly 1.5.3 / current Modded Exes camera API.")
+        return
+    end
+
+    local cam_pos = vector():set(device().cam_pos)
+    local d = vector():set(device().cam_dir)
+    -- Actor position is the reliable ground-level anchor in X-Ray. Camera-based
+    -- downward ray queries can return no hit on valid terrain (especially around
+    -- smart-cover and indoor meshes), which previously rejected legitimate
+    -- deployments. Place the chassis ahead of the actor at ground level instead.
+    local actor_pos = vector():set(db.actor:position())
+    local flat = vector():set(d.x, 0, d.z)
+    if flat:magnitude() > 0.001 then flat:normalize() else flat:set(0, 0, 1) end
+    local start = vector():set(actor_pos):mad(flat, 0.80)
+    start.y = actor_pos.y + DEPLOY_CLEARANCE
+
+    local launch_ray = ray_pick()
+    launch_ray:set_flags(RQ_BOTH)
+    launch_ray:set_position(cam_pos)
+    launch_ray:set_direction(d)
+    launch_ray:set_range(0.75)
+    launch_ray:query()
+    local launch_hit = launch_ray:get_distance()
+    if launch_hit > 0 and launch_hit < 0.65 then
+        show_msg("Not enough room in front of you to launch the FPV drone.")
+        return
+    end
+
+    -- An optional short probe refines the height on stairs and uneven ground.
+    -- Failure is harmless: actor ground level remains the fallback instead of
+    -- blocking deployment with a false "solid ground" error.
+    local probe_origin = vector():set(start)
+    probe_origin.y = probe_origin.y + 0.65
+    launch_ray:set_position(probe_origin)
+    launch_ray:set_direction(vector():set(0, -1, 0))
+    launch_ray:set_range(1.25)
+    launch_ray:query()
+    local floor_distance = launch_ray:get_distance()
+    if floor_distance and floor_distance > 0 and floor_distance < 1.20 then
+        start.y = probe_origin.y - floor_distance + DEPLOY_CLEARANCE
+    end
+
+    spawning_drone = true
+    start.y = math.max(start.y, actor_pos.y + 1.15)
+    local sobj = spawn_physical_drone(start, world_section)
+    spawning_drone = false
+    if not sobj then
+        show_msg("Could not spawn the FPV physical object.")
+        return
+    end
+
+    -- Ownership transfer: one inventory item becomes one world object. This is
+    -- what makes leaving/recovering the drone duplication-safe.
+    if not consume_inventory_drone(inv) then
+        release_world_object(sobj.id)
+        show_msg("Could not transfer the drone from inventory to the world.")
+        return
+    end
+
+    hide_hud_inventory()
+    flight = {
+        pos = vector():set(start),
+        spawn_position = vector():set(start),
+        vel = vector():set(0, 0, 0),
+        origin = vector():set(db.actor:position()),
+        yaw = math.atan2(-d.x, d.z),
+        pitch = 0,
+        roll = 0,
+        view_pitch = 0,
+        control_forward = 0,
+        control_strafe = 0,
+        control_vertical = 0,
+        move_hold_time = 0,
+        hover_mode = false,
+        throttle = HOVER_THROTTLE,
+        started = time_global(),
+        phase = "ground",
+        battery_ms = DURATION,
+        tick = time_global(),
+        keys = {},
+        map = level.name(),
+        ray = ray_pick(),
+        ground_ray = ray_pick(),
+        collision_ray = ray_pick(),
+        movement_ray = ray_pick(),
+        signal_ray = ray_pick(),
+        signal_quality = 1.0,
+        signal_blocked = false,
+        next_signal_update = 0,
+        next_video_frame_at = 0,
+        video_cam_pos = nil,
+        video_cam_dir = nil,
+        next_nv_noise_at = 0,
+        nv_noise_frame = 0,
+        obj_id = sobj.id,
+        inventory_section = inventory_section,
+        world_section = world_section,
+        payload = payload_section,
+        hp = initial_hull,
+        destroyed = false,
+        physical_ready = false,
+        physical_seen = false,
+        spawn_deadline = time_global() + PHYSICAL_SPAWN_GRACE_MS,
+        can_rotate = true,
+        collision_warning_until = 0,
+        physics_mass = 5.0,
+        last_physics_pos = nil,
+        physics_tick = time_global(),
+        cam_tick = time_global(),
+        physics_stepped_tg = nil,
+        physics_error = nil,
+        last_warning = "",
+        last_speed = 0,
+    }
+
+    show_msg("Drone placed. Motor checks and spin-up; FPV signal will connect shortly.")
+end
+
+class "FPVDroneUI" (CUIScriptWnd)
+
+function FPVDroneUI:__init() super()
+    self:SetWndRect(Frect():set(0, 0, 1024, 768))
+    local xml = CScriptXmlInit()
+    xml:ParseFile("fpvd_fpv.xml")
+    self:AllowCursor(false)
+    self.damage_noise = xml:InitStatic("damage_noise", self)
+    self.damage_noise:Show(false)
+    self.night_noise = xml:InitStatic("night_noise", self)
+    self.night_noise:Show(false)
+    self.damage_signal = xml:InitTextWnd("damage_signal", self)
+    self.lost_signal = xml:InitTextWnd("lost_signal", self)
+    self.lost_signal:Show(false)
+    self.status = xml:InitTextWnd("status", self)
+    self.osd_tl = xml:InitTextWnd("osd_tl", self)
+    self.osd_tr = xml:InitTextWnd("osd_tr", self)
+    self.osd_bl = xml:InitTextWnd("osd_bl", self)
+    self.osd_br = xml:InitTextWnd("osd_br", self)
+    self.battery_bar_bg = xml:InitStatic("battery_bar_bg", self)
+    self.battery_bar_bg:SetTextureColor(GetARGB(90, 60, 60, 60))
+    self.battery_bar = xml:InitProgressBar("battery_bar", self)
+    self.battery_bar:SetColor(GetARGB(235, 255, 255, 255))
+    self.hull_bar_bg = xml:InitStatic("hull_bar_bg", self)
+    self.hull_bar_bg:SetTextureColor(GetARGB(90, 60, 60, 60))
+    self.hull_bar = xml:InitProgressBar("hull_bar", self)
+    self.hull_bar:SetColor(GetARGB(225, 231, 183, 96))
+    self.mode = xml:InitTextWnd("mode", self)
+    self.speed = xml:InitTextWnd("speed", self)
+    self.agl = xml:InitTextWnd("agl", self)
+    self.controls = xml:InitTextWnd("controls", self)
+    xml:InitTextWnd("reticle", self)
+end
+
+-- The UI object is reused after disconnects and payload detonations.
+function FPVDroneUI:ResetFlightDisplay()
+    self.battery_bar:Show(true)
+    self.battery_bar_bg:Show(true)
+    self.hull_bar:Show(true)
+    self.hull_bar_bg:Show(true)
+    self.damage_noise:Show(false)
+    self.night_noise:Show(false)
+    self.lost_signal:Show(false)
+    self.damage_signal:SetText("")
+    self.status:SetText("")
+end
+
+function FPVDroneUI:Close()
+    stop("FPV link terminated. Drone left at last position; approach it and press Use to recover.")
+end
+
+function FPVDroneUI:OnKeyboard(key, action)
+    if not flight then return true end
+    -- Hull failure immediately removes all player control from the drone while
+    -- the destruction transition closes the FPV feed.
+    if flight.destroyed then
+        flight.keys = {}
+        return true
+    end
+    -- During the short post-detonation video-loss sequence all controls are
+    -- swallowed. This prevents Escape/R/X from cutting the effect short and keeps
+    -- the player inside the FPV goggles until the link timeout completes.
+    if flight.phase == "signal_lost" then return true end
+    if action == ui_events.WINDOW_KEY_PRESSED then
+        if key == DIK_keys.DIK_R then
+            -- Toggle a stable hover that damps motion and ignores translation
+            -- controls until R is pressed again. Camera and payload controls stay
+            -- available while hovering.
+            flight.hover_mode = not flight.hover_mode
+            return true
+        end
+        if key == DIK_keys.DIK_ESCAPE then
+            stop("FPV link terminated. Drone left at last position; approach it and press Use to recover.")
+            return true
+        end
+        if key == DIK_keys.DIK_X then
+            detonate_current_payload()
+            return true
+        end
+        flight.keys[key] = true
+    elseif action == ui_events.WINDOW_KEY_RELEASED then
+        flight.keys[key] = nil
+    end
+    return true
+end
+
+function FPVDroneUI:OnKeyboardHold(key)
+    if not flight or flight.destroyed or flight.phase ~= "flying" then return true end
+    flight.keys[key] = true
+    return true
+end
+
+local function sync_physical_object(f)
+    local world = level.object_by_id(f.obj_id)
+    if not world then
+        local se = alife():object(f.obj_id)
+        if se then return "pending" end
+        return nil
+    end
+
+    f.physical_seen = true
+
+    if not f.physical_ready then
+        -- Initialize orientation (Heading, Pitch, Bank) and position together before waking.
+        local placed = pcall(function()
+            world:force_set_rotation(vector():set(f.yaw, MODEL_PITCH_OFFSET, 0))
+            world:force_set_position(f.spawn_position, true)
+        end)
+        if not placed then
+            return false
+        end
+        pcall(function()
+            local shell = world:get_physics_shell()
+            if shell then shell:freeze() end
+        end)
+        f.shell_frozen = true
+
+        local p = world:position()
+        f.pos:set(p)
+        f.last_physics_pos = vector():set(p)
+        f.physics_tick = time_global()
+
+        local ok_mass, mass = pcall(function() return world:mass() end)
+        if ok_mass and mass and mass > 0.05 then
+            f.physics_mass = mass
+        else
+            f.physics_mass = 5.0
+        end
+
+        persist_world_hull(world, f.hp)
+        f.physical_ready = true
+    end
+
+    -- Pin only during pre-flight ground arming/spooling. Once flying, never call
+    -- force_set_rotation/force_set_position per frame so ODE position & interpolation stay intact.
+    if f.phase ~= "flying" then
+        pcall(function()
+            world:force_set_position(f.spawn_position, true)
+            world:force_set_rotation(vector():set(f.yaw, MODEL_PITCH_OFFSET, 0))
+            local shell = world:get_physics_shell()
+            if shell then shell:freeze() end
+        end)
+        f.pos:set(f.spawn_position)
+        return world
+    end
+
+    return world
+end
+
+
+local function key_held(f, name)
+    return f.keys[DIK_keys[name]] and 1 or 0
+end
+
+-- Read the physics shell's real linear velocity instead of finite-differencing
+-- world:position() (which caused lag and frame-spike velocity resets).
+local function update_measured_motion(f, world, dt, now)
+    local pos = world:position()
+    if pos then
+        f.pos:set(pos)
+    end
+
+    local cur_vel = vector():set(0, 0, 0)
+    local ok_ps, ps = pcall(function() return world:get_physics_shell() end)
+    if ok_ps and ps then
+        pcall(function() ps:get_linear_vel(cur_vel) end)
+        if cur_vel.x == cur_vel.x and cur_vel.y == cur_vel.y and cur_vel.z == cur_vel.z then
+            f.vel:set(cur_vel)
+        end
+    end
+
+    return math.sqrt(f.vel.x * f.vel.x + f.vel.y * f.vel.y + f.vel.z * f.vel.z)
+end
+
+local function update_attitude_and_throttle(f, dt)
+    local cfg = refresh_settings(false)
+    local hovering = f.hover_mode == true
+    local precision = key_held(f, "DIK_LMENU") == 1
+    local boost = key_held(f, "DIK_LSHIFT") == 1 and not hovering and not precision
+    local forward = key_held(f, "DIK_W") - key_held(f, "DIK_S")
+    local strafe = key_held(f, "DIK_D") - key_held(f, "DIK_A")
+    local vertical = key_held(f, "DIK_SPACE") - key_held(f, "DIK_LCONTROL")
+    local magnitude = math.sqrt(forward*forward + strafe*strafe)
+    if magnitude > 1 then forward, strafe = forward/magnitude, strafe/magnitude end
+    if hovering then forward, strafe, vertical = 0,0,0 end
+
+    local cursor = GetCursorPosition()
+    local mdx = clamp(cursor.x - 512, -120, 120)
+    local mdy = clamp(cursor.y - 384, -120, 120)
+    SetCursorPosition(vector2():set(512, 384))
+    local sensitivity = cfg.mouse_sensitivity * (precision and 0.55 or 1)
+    -- Camera pitch is independent of translation: moving the mouse does not
+    -- unexpectedly throw the drone toward the floor.
+    local pitch_sign = cfg.invert_mouse and -1 or 1
+    f.view_pitch = clamp((f.view_pitch or 0) - mdy * VIEW_PITCH_SENS * sensitivity * pitch_sign,
+        -VIEW_PITCH_LIMIT, VIEW_PITCH_LIMIT)
+    local yaw_keys = key_held(f, "DIK_Q") + key_held(f, "DIK_LEFT") -
+        key_held(f, "DIK_E") - key_held(f, "DIK_RIGHT")
+    local requested = (f.yaw_target or f.yaw) - mdx * MOUSE_YAW_SENS * sensitivity +
+        yaw_keys * KEYBOARD_YAW_RATE * dt * (precision and 0.55 or 1)
+    -- Bound retained mouse movement; a stalled frame cannot queue a long spin.
+    f.yaw_target = f.yaw + clamp(requested - f.yaw, -0.65, 0.65)
+    f.yaw = f.yaw + (f.yaw_target - f.yaw) * (1 - math.exp(-YAW_RESPONSE * dt))
+
+    local input_blend = 1 - math.exp(-(hovering and 18 or 11) * dt)
+    f.control_forward = (f.control_forward or 0) + (forward - (f.control_forward or 0))*input_blend
+    f.control_strafe = (f.control_strafe or 0) + (strafe - (f.control_strafe or 0))*input_blend
+    f.control_vertical = (f.control_vertical or 0) + (vertical - (f.control_vertical or 0))*input_blend
+    f.has_move_input = magnitude > 0 and not hovering
+    f.move_hold_time = f.has_move_input and math.min(MOVE_RAMP_SECONDS,
+        (f.move_hold_time or 0) + dt) or 0
+    f.precision = precision
+    f.hovering = hovering
+
+    -- Keep the chassis level during normal assisted flight. Boost alone enables
+    -- acceleration-based pitch and roll so the craft visibly leans under power.
+    local pitch_target, roll_target = 0, 0
+    local ax, az = f.applied_ax or 0, f.applied_az or 0
+    local lift = math.max(4, GRAVITY + (f.applied_ay or 0))
+    if boost then
+        local sy, cy = math.sin(f.yaw), math.cos(f.yaw)
+        pitch_target = clamp(-math.atan2(-sy*ax + cy*az, lift), -BOOST_TILT, BOOST_TILT)
+        roll_target = clamp(math.atan2(cy*ax + sy*az, lift), -BOOST_TILT, BOOST_TILT)
+    end
+    local attitude_blend = 1 - math.exp(-(boost and 7 or 11) * dt)
+    f.pitch = f.pitch + (pitch_target - f.pitch)*attitude_blend
+    f.roll = f.roll + (roll_target - f.roll)*attitude_blend
+    local thrust = math.sqrt(ax*ax + az*az + lift*lift)
+    local throttle_target = clamp(thrust / MAX_THRUST_ACCEL, 0, 1)
+    f.throttle = f.throttle + (throttle_target - f.throttle)*(1 - math.exp(-8*dt))
+    return boost
+end
+
+local function movement_axis_scale(f, world, dir_x, dir_z, requested_speed)
+    if not f.movement_ray or requested_speed < 0.05 then return 1 end
+    local approach_speed = math.max(0, f.vel.x * dir_x + f.vel.z * dir_z)
+    local stopping_distance = approach_speed * approach_speed / (2 * ASSIST_BRAKE_ACCEL)
+    local probe_distance = clamp(OBSTACLE_CLEARANCE + 0.45 + stopping_distance +
+        requested_speed * 0.05, 1.1, 7.5)
+    local ray = f.movement_ray
+    local origin = vector():set(f.pos)
+    origin.y = origin.y + 0.05
+    ray:set_flags(RQ_BOTH)
+    ray:set_position(origin)
+    ray:set_direction(vector():set(dir_x, 0, dir_z))
+    ray:set_range(probe_distance)
+    local ignored = pcall(function() ray:set_ignore_object(world) end)
+    if not ignored then return 1 end
+    local queried = pcall(function() ray:query() end)
+    if not queried then return 1 end
+    local hit = ray:get_distance()
+    if not hit or hit <= 0 or hit >= probe_distance then return 1 end
+    return clamp((hit - OBSTACLE_CLEARANCE) /
+        (probe_distance - OBSTACLE_CLEARANCE), 0, 1)
+end
+
+local function apply_physics_flight(f, world, dt, now, boost)
+    local ok_ps, ps = pcall(function() return world:get_physics_shell() end)
+    if not ok_ps or not ps then return false, " | PHYSICS SHELL ERROR" end
+
+    if f.shell_frozen then
+        pcall(function() ps:unfreeze() end)
+        f.shell_frozen = false
+    end
+
+    local cur_vel = vector():set(0, 0, 0)
+    local ok_vel = pcall(function() ps:get_linear_vel(cur_vel) end)
+    if not ok_vel or not (cur_vel.x == cur_vel.x and cur_vel.y == cur_vel.y and cur_vel.z == cur_vel.z) then
+        cur_vel:set(f.vel)
+    end
+
+    local speed_scale = 1.0
+    local mass = math.max(0.05, f.physics_mass or 5.0)
+    local payload_scale = PAYLOAD_THRUST_SCALE[f.payload] or 1.0
+
+    local forward_input = f.control_forward or 0
+    local strafe_input = f.control_strafe or 0
+    local vertical_input = f.control_vertical or 0
+    local has_move_input = f.has_move_input
+    local emergency_brake = f.hovering
+
+    local fx = -math.sin(f.yaw)
+    local fz = math.cos(f.yaw)
+    local rx = math.cos(f.yaw)
+    local rz = math.sin(f.yaw)
+
+    local speed_limit = f.precision and PRECISION_HORIZONTAL_SPEED or
+        (boost and BOOST_HORIZONTAL_SPEED or MAX_HORIZONTAL_SPEED)
+    local ramp = clamp((f.move_hold_time or 0) / MOVE_RAMP_SECONDS, 0, 1)
+    local requested_speed = speed_limit * (f.precision and 1 or
+        ((boost and 0.62 or 0.42) + (boost and 0.38 or 0.58) * ramp))
+    local forward_speed = forward_input * requested_speed
+    local strafe_speed = strafe_input * requested_speed
+    if has_move_input and not emergency_brake then
+        if math.abs(forward_speed) > 0.05 then
+            local direction = forward_speed > 0 and 1 or -1
+            forward_speed = forward_speed * movement_axis_scale(f, world,
+                fx * direction, fz * direction, math.abs(forward_speed))
+        end
+        if math.abs(strafe_speed) > 0.05 then
+            local direction = strafe_speed > 0 and 1 or -1
+            strafe_speed = strafe_speed * movement_axis_scale(f, world,
+                rx * direction, rz * direction, math.abs(strafe_speed))
+        end
+    end
+    local desired_vx = fx * forward_speed + rx * strafe_speed
+    local desired_vz = fz * forward_speed + rz * strafe_speed
+    if not has_move_input or emergency_brake then
+        desired_vx, desired_vz = 0, 0
+        has_move_input = false
+    end
+
+    local desired_vy = 0
+    if not emergency_brake then
+        if vertical_input > 0 then
+            desired_vy = vertical_input * math.min(MAX_VERTICAL_SPEED * speed_scale, ASSIST_CLIMB_SPEED * (boost and 1.25 or 1.0))
+        elseif vertical_input < 0 then
+            desired_vy = vertical_input * math.min(MAX_VERTICAL_SPEED * speed_scale, ASSIST_DESCEND_SPEED * (boost and 1.15 or 1.0))
+        end
+    end
+    if f.precision then desired_vy = desired_vy * 0.30 end
+
+    local drag_h = has_move_input and ASSIST_MOVE_RESPONSE or ASSIST_BRAKE_RESPONSE
+    local accel_limit = f.precision and ASSIST_PRECISION_ACCEL or
+        (boost and ASSIST_BOOST_ACCEL or ASSIST_MOVE_ACCEL)
+    if not has_move_input then accel_limit = ASSIST_BRAKE_ACCEL end
+    if emergency_brake then
+        drag_h = ASSIST_EMERGENCY_BRAKE_RESPONSE
+        accel_limit = ASSIST_EMERGENCY_BRAKE_ACCEL
+    end
+    accel_limit = accel_limit * payload_scale * clamp(math.sqrt(speed_scale), 0.7, 1.4)
+
+    -- Exponential velocity damping/tracking: never zeros speed on dt spikes or GC pauses.
+    local decay_h = math.exp(-drag_h * dt)
+    local next_vx = desired_vx + (cur_vel.x - desired_vx) * decay_h
+    local next_vz = desired_vz + (cur_vel.z - desired_vz) * decay_h
+
+    local dvx = next_vx - cur_vel.x
+    local dvz = next_vz - cur_vel.z
+    local max_dvh = accel_limit * dt
+    local dvh = math.sqrt(dvx * dvx + dvz * dvz)
+    if dvh > max_dvh and dvh > 0.0001 then
+        local s = max_dvh / dvh
+        dvx, dvz = dvx * s, dvz * s
+    end
+    next_vx = cur_vel.x + dvx
+    next_vz = cur_vel.z + dvz
+
+    local warning = ""
+    local range = f.pos:distance_to(f.origin)
+    local max_range = effective_max_range(f)
+    if range > max_range - 8 then
+        warning = " | SIGNAL RANGE LIMIT"
+        local inward = vector():sub(f.origin, f.pos)
+        local d = inward:magnitude()
+        if d > 0.001 then
+            inward:normalize()
+            local pull = RANGE_RETURN_ACCEL * clamp((range - (max_range - 8)) / 8, 0, 1) * dt
+            next_vx = next_vx + inward.x * pull
+            next_vz = next_vz + inward.z * pull
+        end
+    end
+
+    local horiz = math.sqrt(next_vx * next_vx + next_vz * next_vz)
+    if horiz > speed_limit and horiz > 0.0001 then
+        local clamped_h = speed_limit + (horiz - speed_limit) * math.exp(-6.0 * dt)
+        local s = clamped_h / horiz
+        next_vx, next_vz = next_vx * s, next_vz * s
+    end
+
+    local drag_v = (vertical_input ~= 0) and ASSIST_VERTICAL_RESPONSE or ASSIST_VERTICAL_BRAKE_RESPONSE
+    if emergency_brake then drag_v = ASSIST_EMERGENCY_BRAKE_RESPONSE end
+    local vertical_accel_limit = ASSIST_VERTICAL_ACCEL * payload_scale * (boost and 1.15 or 1.0)
+    local vertical_limit = MAX_VERTICAL_SPEED * speed_scale
+    local decay_v = math.exp(-drag_v * dt)
+    -- Step 1 gravity is balanced by ps:apply_force; add small residual on multi-step frames.
+    local grav_comp = math.max(0, dt - 0.01) * GRAVITY
+    local base_vy = cur_vel.y + grav_comp
+    local next_vy = desired_vy + (base_vy - desired_vy) * decay_v
+    local dvy = clamp(next_vy - base_vy, -vertical_accel_limit * dt, vertical_accel_limit * dt)
+    next_vy = clamp(base_vy + dvy, -vertical_limit, vertical_limit)
+
+    f.applied_ax = clamp((next_vx - cur_vel.x) / dt, -MAX_VELOCITY_ACCEL, MAX_VELOCITY_ACCEL)
+    f.applied_ay = clamp((next_vy - cur_vel.y) / dt, -MAX_VELOCITY_ACCEL, MAX_VELOCITY_ACCEL)
+    f.applied_az = clamp((next_vz - cur_vel.z) / dt, -MAX_VELOCITY_ACCEL, MAX_VELOCITY_ACCEL)
+
+    local applied = pcall(function()
+        ps:set_linear_vel(vector():set(next_vx, next_vy, next_vz))
+        -- Applying gravity lift wakes the ODE body cleanly and prevents CPHDisabling sleep.
+        ps:apply_force(0, mass * GRAVITY, 0)
+        local dir = world:direction()
+        if dir then
+            local h = math.sqrt(dir.x * dir.x + dir.z * dir.z)
+            local wy = 0
+            if h > 0.05 then
+                local cur_yaw = math.atan2(-dir.x, dir.z)
+                local err = f.yaw - cur_yaw
+                while err > math.pi do err = err - 2 * math.pi end
+                while err < -math.pi do err = err + 2 * math.pi end
+                wy = clamp(-err * 10.0, -MAX_ANGULAR_YAW_SPEED, MAX_ANGULAR_YAW_SPEED)
+            end
+            ps:set_angular_vel(vector():set(0, wy, 0))
+        end
+    end)
+    if not applied then return false, " | PHYSICS FORCE ERROR" end
+
+    f.vel:set(next_vx, next_vy, next_vz)
+    return true, warning
+end
+
+local function integrate_flight(f, world, dt, now)
+    local boost = update_attitude_and_throttle(f, dt)
+    local _ = update_measured_motion(f, world, dt, now)
+    local ok, warning = apply_physics_flight(f, world, dt, now, boost)
+    local speed = math.sqrt(f.vel.x * f.vel.x + f.vel.y * f.vel.y + f.vel.z * f.vel.z)
+    if warning == "" and now < (f.collision_warning_until or 0) then
+        warning = " | IMPACT"
+    end
+    return ok, warning, boost, speed
+end
+
+local function step_active_flight(f, now)
+    if not f or f ~= flight or f.phase ~= "flying" or f.destroyed then return true end
+    if f.physics_stepped_tg == now then return false end
+
+    local world = level.object_by_id(f.obj_id)
+    if not world then return false end
+
+    f.physics_stepped_tg = now
+    local dt = clamp((now - (f.physics_tick or now)) / 1000, 0.001, 0.033)
+    f.physics_tick = now
+    f.tick = now
+
+    local force_ok, warning, boost, speed = integrate_flight(f, world, dt, now)
+    f.boost = boost
+    f.last_warning = warning or ""
+    f.last_speed = speed or 0
+    if not force_ok then
+        f.physics_error = warning or " | PHYSICS FORCE ERROR"
+    end
+    return false
+end
+
+local function attach_flight_fastcall(f, world)
+    if not f or not world or not world.set_fastcall then return end
+    local controller = {
+        step = function(self)
+            if not flight or flight ~= f or f.phase ~= "flying" or f.destroyed then
+                return true
+            end
+            return step_active_flight(f, time_global())
+        end
+    }
+    f.fastcall_controller = controller
+    pcall(function() world:set_fastcall(controller.step, controller) end)
+end
+
+local function actor_flight_physics_fallback()
+    local f = flight
+    if not f or f.phase ~= "flying" or f.destroyed then return end
+    local now = time_global()
+    if (now - (f.physics_tick or 0)) >= 20 then
+        step_active_flight(f, now)
+    end
+end
+
+local function fpv_ground_altitude(f, world)
+    if not f.ground_ray or not world then return nil end
+    local origin = vector():set(f.pos)
+    origin.y = origin.y + 0.04
+    local down = vector():set(0, -1, 0)
+    f.ground_ray:set_flags(RQ_BOTH)
+    f.ground_ray:set_position(origin)
+    f.ground_ray:set_direction(down)
+    f.ground_ray:set_range(100.0)
+    pcall(function() f.ground_ray:set_ignore_object(world) end)
+    local ok = pcall(function() f.ground_ray:query() end)
+    if not ok then return nil end
+    local dist = f.ground_ray:get_distance()
+    if dist and dist > 0 and dist < 100 then return math.max(0, dist - 0.04) end
+    return nil
+end
+
+local function damage_stage(hp)
+    if hp <= 0 then return 4, "DESTROYED" end
+    if hp <= 0.25 then return 3, "CRITICAL" end
+    if hp <= 0.50 then return 2, "DAMAGED" end
+    if hp <= 0.75 then return 1, "SCRATCHED" end
+    return 0, "INTACT"
+end
+
+-- UI-only reception faults. Camera offsets never feed back into physical flight
+-- attitude, velocity or hull damage, so interference cannot destroy the drone.
+local function update_damage_interference(self, f, now)
+    local stage = select(1, damage_stage(f.hp / DRONE_HP))
+    local severity = stage / 3.0
+    local signal = clamp(f.signal_quality or 1.0, 0.0, 1.0)
+    local radio_noise = 1.0 - signal
+    local combined = clamp(radio_noise * 1.08 + severity * 0.28, 0.0, 1.0)
+
+    if now >= (f.next_noise_at or 0) then
+        local step = math.max(42, math.floor(120 - combined * 70))
+        f.next_noise_at = now + step
+        local noise_active = combined > 0.035 and
+            (combined > 0.34 or math.random() < (0.18 + combined * 0.72))
+
+        self.damage_noise:Show(combined > 0.025)
+        if combined > 0.025 then
+            f.noise_frame = ((f.noise_frame or 0) % 4) + 1
+            self.damage_noise:InitTexture("ui\\fpvd_fpv_noise_" .. f.noise_frame)
+            local flicker = noise_active and math.random(12, 44) or 0
+            local alpha = math.floor(clamp(5 + combined * 150 + flicker, 7, 205))
+            self.damage_noise:SetTextureColor(GetARGB(alpha, 255, 255, 255))
+        end
+
+        f.signal_glitch = combined > 0.48 and noise_active
+        if signal <= SIGNAL_CRITICAL then
+            self.damage_signal:SetText(f.signal_glitch and "VIDEO LINK CRITICAL" or "")
+        elseif f.signal_blocked and signal < 0.58 then
+            self.damage_signal:SetText(f.signal_glitch and "SIGNAL OBSTRUCTED" or "")
+        elseif signal < SIGNAL_WEAK then
+            self.damage_signal:SetText(f.signal_glitch and "VIDEO SIGNAL WEAK" or "")
+        elseif stage == 3 and noise_active then
+            self.damage_signal:SetText("VIDEO SIGNAL UNSTABLE")
+        else
+            self.damage_signal:SetText("")
+        end
+
+        local jitter = combined * combined
+        f.video_pitch = noise_active and (math.random() - 0.5) * jitter * 0.009 or 0
+        f.video_roll = noise_active and (math.random() - 0.5) * jitter * 0.016 or 0
+    end
+
+    return f.video_pitch or 0, f.video_roll or 0
+end
+
+local function update_camera_dynamics(f, dt, now, speed, boost)
+    if dt <= 0 then return end
+
+    if not f.camera_prev_vel then
+        f.camera_prev_vel = vector():set(f.vel)
+        f.camera_prev_yaw = f.yaw
+        f.camera_pitch_inertia = 0
+        f.camera_roll_inertia = 0
+        f.camera_yaw_inertia = 0
+    end
+
+    -- Estimate real acceleration from the smoothed physics velocity. Collision
+    -- impulses are clamped so brushing a wall cannot violently kick the camera.
+    local ax = clamp((f.vel.x - f.camera_prev_vel.x) / dt, -35, 35)
+    local az = clamp((f.vel.z - f.camera_prev_vel.z) / dt, -35, 35)
+    local sy, cy = math.sin(f.yaw), math.cos(f.yaw)
+    local forward_x, forward_z = -sy, cy
+    local right_x, right_z = cy, sy
+    local accel_forward = ax * forward_x + az * forward_z
+    local accel_right = ax * right_x + az * right_z
+    local yaw_rate = clamp((f.yaw - (f.camera_prev_yaw or f.yaw)) / dt, -4.5, 4.5)
+
+    local target_pitch = clamp(-accel_forward * CAMERA_ACCEL_PITCH_SCALE,
+        -CAMERA_PITCH_INERTIA_LIMIT, CAMERA_PITCH_INERTIA_LIMIT)
+    local target_roll = clamp(accel_right * CAMERA_ACCEL_ROLL_SCALE,
+        -CAMERA_ROLL_INERTIA_LIMIT, CAMERA_ROLL_INERTIA_LIMIT)
+    local target_yaw = clamp(-yaw_rate * CAMERA_YAW_LAG_SCALE,
+        -CAMERA_YAW_INERTIA_LIMIT, CAMERA_YAW_INERTIA_LIMIT)
+
+    local blend = 1 - math.exp(-CAMERA_INERTIA_RESPONSE * dt)
+    f.camera_pitch_inertia = (f.camera_pitch_inertia or 0) +
+        (target_pitch - (f.camera_pitch_inertia or 0)) * blend
+    f.camera_roll_inertia = (f.camera_roll_inertia or 0) +
+        (target_roll - (f.camera_roll_inertia or 0)) * blend
+    f.camera_yaw_inertia = (f.camera_yaw_inertia or 0) +
+        (target_yaw - (f.camera_yaw_inertia or 0)) * blend
+
+    -- Smooth motor/airframe vibration. There is almost none while hovering, then
+    -- it rises with translational speed and gains a small extra layer on boost.
+    local speed_ratio = clamp((speed or 0) / math.max(MAX_HORIZONTAL_SPEED, 0.001), 0, 1)
+    local vib_amp = CAMERA_VIB_IDLE + CAMERA_VIB_SPEED * speed_ratio +
+        (boost and CAMERA_VIB_BOOST or 0)
+    local t = now * 0.001
+    local vib_pitch = (math.sin(t * 43.0) * 0.72 + math.sin(t * 71.0 + 0.8) * 0.28) * vib_amp
+    local vib_roll = (math.sin(t * 37.0 + 1.4) * 0.65 + math.sin(t * 83.0) * 0.35) * vib_amp
+    local vib_yaw = math.sin(t * 29.0 + 0.35) * vib_amp * 0.35
+
+    f.camera_pitch_offset = (f.camera_pitch_inertia or 0) + vib_pitch
+    f.camera_roll_offset = (f.camera_roll_inertia or 0) + vib_roll
+    f.camera_yaw_offset = (f.camera_yaw_inertia or 0) + vib_yaw
+
+    local motion = clamp(speed_ratio + (boost and 0.35 or 0), 0, 1.25)
+    f.camera_pos_right = math.sin(t * 17.0 + 0.7) * CAMERA_POS_SWAY * motion
+    f.camera_pos_up = math.sin(t * 21.0) * CAMERA_POS_BOB * motion
+
+    f.camera_prev_vel:set(f.vel)
+    f.camera_prev_yaw = f.yaw
+end
+
+local function update_fpv_osd(self, f, world, now, speed, warning)
+    local cfg = refresh_settings(false)
+    local elapsed = math.max(0, now - f.started)
+    local remain = math.max(0, f.battery_ms or DURATION)
+    local range = f.pos:distance_to(f.origin)
+    local max_range = f.signal_max_range or effective_max_range(f)
+    local link = clamp(f.signal_quality or (1.0 - range / max_range), 0.0, 1.0)
+    local stage, damage_label = damage_stage(f.hp / DRONE_HP)
+    link = clamp(link - stage * 0.06 - (f.signal_glitch and 0.08 or 0), 0, 1)
+    local lq = math.floor(link * 99 + 0.5)
+    local rssi = math.floor(-96 + link * 58 + 0.5)
+
+    -- Simulated 4S pack voltage tied to the existing two-minute battery budget.
+    local batt_frac = clamp(remain / DURATION, 0.0, 1.0)
+    local voltage = 13.8 + batt_frac * 3.0
+    local hp_pct = math.max(0, math.floor((f.hp / DRONE_HP) * 100 + 0.5))
+    local agl = fpv_ground_altitude(f, world)
+    local pitch_deg = math.floor(math.deg(f.pitch) + (f.pitch >= 0 and 0.5 or -0.5))
+    local roll_deg = math.floor(math.deg(f.roll) + (f.roll >= 0 and 0.5 or -0.5))
+    local flight_s = math.floor(elapsed / 1000)
+    local mm = math.floor(flight_s / 60)
+    local ss = flight_s % 60
+
+    -- Top-left: link quality/RSSI/path on one line, a compact pitch/roll
+    -- readout on the next, in place of the old ASCII gauge ladder.
+    local path_label = f.signal_blocked and "OBST" or "LOS"
+    self.osd_tl:SetText(string.format("LQ %02d  %ddBm  %s\nP%+03d  R%+03d",
+        lq, rssi, path_label, pitch_deg, roll_deg))
+
+    -- Top-right: flight timer and distance from home / range cap.
+    local range_line = max_range == math.huge and string.format("RNG %03dm", math.floor(range + 0.5)) or
+        string.format("RNG %03d/%03dm", math.floor(range + 0.5), math.floor(max_range + 0.5))
+    self.osd_tr:SetText(string.format("%02d:%02d\n%s", mm, ss, range_line))
+
+    -- Top-center: flight mode / camera mode capsule.
+    local flight_mode = f.boost and
+        (cfg.infinite_battery and "BOOST" or "HIGH DRAIN") or "CRUISE"
+    if f.hover_mode then flight_mode = "HOVER"
+    elseif f.precision then flight_mode = "PRECISION" end
+    self.mode:SetText(flight_mode .. "  /  DAY")
+
+    -- Bottom-left: battery, with a slim bar underneath.
+    self.osd_bl:SetText(string.format("%s  %3d%%\nEND %s",
+        cfg.infinite_battery and "INF" or string.format("%.1fV", voltage),
+        cfg.infinite_battery and 100 or math.floor(batt_frac * 100 + 0.5),
+        cfg.infinite_battery and "INF" or string.format("%02d:%02d", math.floor(remain / 60000), math.floor(remain / 1000) % 60)))
+    self.battery_bar:SetProgressPos(cfg.infinite_battery and 1 or batt_frac)
+    self.battery_bar:Show(true)
+    self.battery_bar_bg:Show(true)
+
+    -- Bottom-right: hull integrity, with a slim bar underneath.
+    self.osd_br:SetText(string.format("HULL %3d%%\n%s",
+        hp_pct, stage > 0 and damage_label or (f.payload and "ARMED" or "SAFE")))
+    local hull_color = stage == 3 and GetARGB(235, 255, 73, 67) or
+        (stage > 0 and GetARGB(225, 244, 157, 76) or GetARGB(235, 255, 255, 255))
+    self.hull_bar:SetColor(hull_color)
+    self.hull_bar:SetProgressPos(hp_pct / 100)
+    self.hull_bar:Show(true)
+    self.hull_bar_bg:Show(true)
+
+    -- Bottom-center: the classic big speed readout with altitude underneath.
+    self.speed:SetText(string.format("%3.0f KM/H", speed * 3.6))
+    self.agl:SetText(string.format("AGL %s", agl and string.format("%.0fm", agl) or ">99m"))
+
+    self.controls:SetText(string.format("[R] HOVER %s   [X] DETONATE   [ESC] EXIT FEED",
+        f.hover_mode and "ON" or "OFF"))
+
+    if f.signal_blocked and link < 0.58 then
+        self.status:SetText("5.8G OBSTRUCTED - VIDEO DEGRADED")
+    elseif link <= SIGNAL_CRITICAL then
+        self.status:SetText("VIDEO LINK CRITICAL")
+    elseif link < SIGNAL_WEAK then
+        self.status:SetText("VIDEO LINK WEAK")
+    elseif warning and warning ~= "" then
+        self.status:SetText(warning:gsub("^%s*|%s*", ""))
+    elseif now < (f.damage_warning_until or 0) then
+        self.status:SetText("HULL HIT")
+    elseif stage == 3 then
+        self.status:SetText("CRITICAL DAMAGE - RECOVER DRONE")
+    elseif stage > 0 then
+        self.status:SetText(damage_label .. " - VIDEO INTERFERENCE")
+    else
+        self.status:SetText("")
+    end
+end
+
+function FPVDroneUI:Update()
+    CUIScriptWnd.Update(self)
+    if not flight then return end
+
+    local f = flight
+    local now = time_global()
+    -- Reassert only if another script/callback changed the console cvar; avoid per-frame execute spam.
+    -- Retry if the world object was not online at camera activation.
+    -- The helper applies the material once per flight, not every frame.
+    if f.phase == "flying" or f.phase == "signal_lost" then
+        set_drone_render_visible(f.obj_id, false)
+    end
+
+    -- Payload detonation leaves the player in the goggles briefly. Freeze the
+    -- last valid camera pose, replace the normal OSD with hard static and only
+    -- restore actor control after the signal-loss timer expires.
+    if f.phase == "signal_lost" then
+        if f.loss_cam_pos and f.loss_cam_dir then
+            level.set_cam_custom_position_direction(f.loss_cam_pos, f.loss_cam_dir, 1, false, false)
+        end
+
+        if now >= (f.next_loss_noise_at or 0) then
+            f.next_loss_noise_at = now + POST_DETONATION_NOISE_STEP_MS
+            f.loss_noise_frame = ((f.loss_noise_frame or 0) % 4) + 1
+            self.damage_noise:Show(true)
+            self.damage_noise:InitTexture("ui\\fpvd_fpv_noise_" .. f.loss_noise_frame)
+            -- Flicker between very strong and almost opaque static.
+            self.damage_noise:SetTextureColor(GetARGB(math.random(205, 250), 255, 255, 255))
+        end
+
+        self.damage_signal:SetText("")
+        self.status:SetText("")
+        self.osd_tl:SetText("")
+        self.osd_tr:SetText("")
+        self.osd_bl:SetText("")
+        self.osd_br:SetText("")
+        self.mode:SetText("")
+        self.speed:SetText("")
+        self.agl:SetText("")
+        self.controls:SetText("")
+        self.battery_bar:Show(false)
+        self.battery_bar_bg:Show(false)
+        self.hull_bar:Show(false)
+        self.hull_bar_bg:Show(false)
+        self.lost_signal:Show(true)
+
+        -- Brief text dropout makes the feed feel electronic rather than like a
+        -- modal death screen, while still keeping the message easy to read.
+        local elapsed = now - (f.signal_loss_started or now)
+        if math.floor(elapsed / 180) % 5 == 4 then
+            self.lost_signal:SetText("")
+        else
+            self.lost_signal:SetText("SIGNAL LOST\nFPV Drone // VIDEO LINK TERMINATED")
+        end
+
+        if now >= (f.signal_loss_until or now) then
+            self.lost_signal:Show(false)
+            stop("FPV payload detonated. Video link lost.", true)
+        end
+        return
+    end
+
+    if f.phase ~= "flying" then return end
+
+    if self.lost_signal then self.lost_signal:Show(false) end
+
+    if f.destroyed then
+        local destroyed_id = f.obj_id
+        -- Cleanly tear down camera/sounds/AI first, then permanently remove the
+        -- zero-Hull world object. A destroyed drone is not recoverable.
+        stop("FPV DRONE DESTROYED. Hull integrity lost.", true)
+        queue_world_destroy(destroyed_id)
+        return
+    end
+
+    if not db.actor or not db.actor:alive() or level.name() ~= f.map then
+        stop("FPV link lost. Drone remains at its last position.")
+        return
+    end
+
+    local cfg = refresh_settings(false)
+    if not cfg.infinite_battery and (f.battery_ms or DURATION) <= 0 then
+        f.battery_empty = true
+        stop("FPV battery depleted. Drone remains at its last position and can be recovered.")
+        return
+    end
+
+    -- Resolve the physical object BEFORE integrating flight. On the first few
+    -- frames after alife():create(), only the server object may exist.
+    local world = sync_physical_object(f)
+    if world == "pending" then
+        f.tick = now
+        if f.motor_sound then
+            f.motor_sound.volume = MOTOR_IDLE_VOLUME
+            if f.motor_sound.set_position then f.motor_sound:set_position(f.pos) end
+        end
+        self.status:SetText("INITIALIZING PHYSICAL LINK")
+
+        if now >= (f.spawn_deadline or now) then
+            -- Do not call it 'lost' while the server object still exists. Leave the
+            -- object in the world and exit cleanly; it can still be recovered.
+            stop("FPV physical object is still offline. Drone left at launch position; approach it and press Use to recover.")
+        end
+        return
+    elseif world == false then
+        stop("Physical FPV object could not be moved. Drone left at its last valid position.")
+        return
+    elseif not world then
+        -- No client object AND no server object means it was genuinely removed.
+        -- If it never became physical after launch, refund exactly one item because
+        -- the consumed inventory representation has no surviving world counterpart.
+        local never_seen = not f.physical_seen
+        local old_start_sound = f.start_sound
+        local old_motor_sound = f.motor_sound
+        flight = nil
+        stop_pilot_animation()
+        set_actor_body_visible(false)
+        if old_start_sound then old_start_sound:stop() end
+        if old_motor_sound then old_motor_sound:stop() end
+        release_attackers()
+        level.remove_cam_custom_position_direction()
+        if GUI then GUI:HideDialog() end
+        Unregister_UI("FPVDroneUI")
+        if never_seen and db.actor then
+            alife_create_item(f.inventory_section or ITEM_SECTION, db.actor)
+            show_msg("FPV spawn failed before networking. Drone returned to inventory.")
+        else
+            show_msg("Physical FPV object was removed externally.")
+        end
+        return
+    end
+
+    -- Physics integration runs independently in world:set_fastcall() / actor_on_update
+    -- so UI frame drops or periodic HUD checks cannot pause or zero velocity.
+    if f.physics_error then
+        stop("FPV physics-force control is unavailable. Drone left as a normal physical object.")
+        return
+    end
+    if f.physics_stepped_tg ~= now and (now - (f.physics_tick or 0)) >= 25 then
+        step_active_flight(f, now)
+        if f.physics_error then
+            stop("FPV physics-force control is unavailable. Drone left as a normal physical object.")
+            return
+        end
+    end
+
+    local cur_pos = world:position()
+    if cur_pos then f.pos:set(cur_pos) end
+
+    local cam_dt = clamp((now - (f.cam_tick or now)) / 1000, 0.001, 0.033)
+    f.cam_tick = now
+
+    local boost = f.boost == true
+    local speed = f.last_speed or math.sqrt(f.vel.x * f.vel.x + f.vel.y * f.vel.y + f.vel.z * f.vel.z)
+    local warning = f.last_warning or ""
+
+    -- Use actual elapsed time for battery, independently of physics dt clamping.
+    local battery_dt = math.max(0, now - (f.battery_tick or now))
+    f.battery_tick = now
+    if not cfg.infinite_battery then
+        f.battery_ms = math.max(0, f.battery_ms - battery_dt *
+            cfg.battery_drain * (boost and 4 or 1))
+    end
+
+    update_motor_audio(f, speed, boost)
+    update_camera_dynamics(f, cam_dt, now, speed, boost)
+    update_radio_link(f, world, now)
+
+    local cam = camera_position(f, world)
+    local video_pitch, video_roll = update_damage_interference(self, f, now)
+    local cam_dir = camera_direction(f, video_pitch, video_roll)
+
+    -- Poor analog reception reduces effective frame rate. Physics/input continue at
+    -- full rate; only the received video pose is held, creating authentic freezes.
+    if not f.video_cam_pos or now >= (f.next_video_frame_at or 0) then
+        f.video_cam_pos = vector():set(cam)
+        f.video_cam_dir = vector():set(cam_dir)
+        local interval = video_frame_interval_ms(f)
+        if (f.signal_quality or 1) < SIGNAL_CRITICAL and math.random() < 0.20 then
+            interval = interval + math.random(80, 190)
+        end
+        f.next_video_frame_at = now + interval
+    end
+    level.set_cam_custom_position_direction(f.video_cam_pos or cam, f.video_cam_dir or cam_dir, 1, false, false)
+
+    update_fpv_osd(self, f, world, now, speed, warning)
+end
+
+-- Queue permanent removal outside the engine hit callback. Releasing an ALife
+-- object directly while X-Ray is still dispatching callback.hit is needlessly
+-- risky; a zero-delay time event moves destruction to a safe follow-up tick.
+queue_world_destroy = function(id)
+    if not id or pending_destroy[id] then return end
+    pending_destroy[id] = true
+
+    if CreateTimeEvent then
+        CreateTimeEvent("fpvd_fpv_destroy", tostring(id), 0.05, function()
+            pending_destroy[id] = nil
+            release_world_object(id)
+            return true
+        end)
+    else
+        pending_destroy[id] = nil
+        release_world_object(id)
+    end
+end
+
+-- Authoritative physical-object damage path. The dedicated world binder forwards
+-- the ENGINE callback.hit event here through physic_object_on_hit_callback. This
+-- works both while actively piloting and after the drone has been disconnected.
+function on_world_hit(obj, amount, local_direction, who, bone_index, bullet_fallback)
+    if not obj then return end
+
+    local ok_section, section = pcall(function() return obj:section() end)
+    if not ok_section or not WORLD_SECTIONS[section] then return end
+
+    local id = obj:id()
+    local now = time_global()
+
+    -- v1.1.17 has two delivery routes on purpose: the normal Anomaly scripted
+    -- callback and a direct bridge from generic_physics_binder.hit_callback.
+    -- They can both describe the same engine hit, so collapse only true same-tick
+    -- duplicates while allowing real automatic fire on following frames.
+    local attacker_id = -1
+    if who then pcall(function() attacker_id = who:id() end) end
+    local raw = math.abs(tonumber(amount) or 0.0)
+    if raw <= 0 or pending_destroy[id] then return end
+    local fp = last_hit_fingerprint[id]
+    if not bullet_fallback and fp and (now - fp.t) <= 2 and fp.attacker == attacker_id and
+       math.abs((fp.amount or 0) - raw) < 0.0001 and fp.bone == bone_index then
+        return
+    end
+    last_hit_fingerprint[id] = { t = now, attacker = attacker_id, amount = raw, bone = bone_index }
+    if not bullet_fallback then physics_hits[id] = (physics_hits[id] or 0) + 1 end
+
+    local active = flight and id == flight.obj_id
+    local hp = active and flight.hp or read_world_hull(obj)
+
+    -- Bullet hit values differ wildly between ammo packs. Every engine-confirmed
+    -- hit removes at least 20% Hull; powerful hits can destroy it outright. This makes
+    -- destruction deterministic while still differentiating high-power rounds.
+    local damage = clamp(raw * 0.40, 0.20, 1.0)
+    hp = clamp((tonumber(hp) or 1.0) - damage, 0.0, DRONE_HP)
+    persist_world_hull(obj, hp)
+
+    if active then
+        flight.hp = hp
+        flight.damage_warning_until = now + 550
+        if hp <= 0.0001 then
+            flight.hp = 0
+            flight.destroyed = true
+            flight.keys = {}
+            flight.control_forward = 0
+            flight.control_strafe = 0
+            flight.control_vertical = 0
+            flight.has_move_input = false
+        end
+    elseif hp <= 0.0001 then
+        -- A disconnected drone is destroyed from its server id after callback
+        -- dispatch completes. It cannot be recovered as an inventory item.
+        queue_world_destroy(id)
+    end
+end
+
+local function physic_hit(obj, amount, local_direction, who, bone_index)
+    on_world_hit(obj, amount, local_direction, who, bone_index)
+end
+
+-- Engine bullet impacts can be delivered even when a prop's physics binder
+-- does not issue callback.hit. Count both routes and apply only missing hits
+-- on the next actor update, outside the engine's collision callback.
+local function bullet_hit(section, obj, pos, dir, material, speed, weapon_id)
+    if not obj or not WORLD_SECTIONS[obj:section()] then return end
+    local id = obj:id()
+    bullet_hits[id] = (bullet_hits[id] or 0) + 1
+end
+
+local function flush_bullet_damage()
+    local impacts, delivered = bullet_hits, physics_hits
+    bullet_hits, physics_hits = {}, {}
+    for id, count in pairs(impacts) do
+        local obj = level.object_by_id(id)
+        if obj then
+            for i = 1, math.max(0, count - (delivered[id] or 0)) do
+                on_world_hit(obj, 0.5, nil, nil, nil, true)
+            end
+        end
+    end
+end
+
+-- Scripted hostile response: hostile stalkers acquire the REAL drone object and
+-- fire their actual weapon at it.  The old implementation skipped every NPC that
+-- already had best_enemy(), which normally excluded exactly the hostile stalkers
+-- fighting the actor.  v1.1.11 allows actor-hostile NPCs to retarget the drone.
+local function npc_hostile_to_actor(npc)
+    if not npc or not db.actor then return false end
+
+    -- Faction hostility is the most reliable baseline for an NPC that has not
+    -- entered combat yet. Personal relation is still checked as a second path so
+    -- temporary/scripted enemies can react too.
+    local ok_fac, hostile = pcall(function()
+        return game_relations.is_factions_enemies(
+            npc:character_community(), db.actor:character_community()
+        )
+    end)
+    if ok_fac and hostile then return true end
+
+    local ok_rel, rel = pcall(function() return npc:relation(db.actor) end)
+    if ok_rel and (rel == game_object.enemy or rel == game_object.worst_enemy) then
+        return true
+    end
+
+    return false
+end
+
+-- Physics chassis cannot be living enemies. The shared planner owns aiming
+-- and weapons; this provider only supplies hostile, active player drones.
+function npc_defense_candidates(npc, out)
+    if not refresh_settings(false).npc_reactions or not flight or flight.destroyed or
+       not db.actor or not npc_hostile_to_actor(npc) then return end
+    local drone = level.object_by_id(flight.obj_id)
+    if drone then out[#out + 1] = {obj = drone, kind = "player", range = 100} end
+end
+
+local function game_object_spawn(obj)
+    if not obj or not WORLD_SECTIONS[obj:section()] then return end
+
+    -- Prime the session cache once per networked chassis. Subsequent hits never
+    -- re-read pstor, so rapid fire always accumulates damage in memory.
+    if world_hull_cache[obj:id()] == nil then
+        world_hull_cache[obj:id()] = read_world_hull(obj)
+    end
+    if world_hull_cache[obj:id()] <= 0 then
+        queue_world_destroy(obj:id())
+        return
+    end
+
+    -- Persistent versions deliberately keep orphaned/world drones. If a game is loaded after
+    -- disconnecting (or even while flying), the world object becomes recoverable
+    -- instead of being silently deleted.
+    if spawning_drone then return end
+
+    if not flight or obj:id() ~= flight.obj_id then
+        -- A disconnected/saved field drone belongs to normal X-Ray physics.
+        -- Wake it on net-spawn so a drone saved in mid-air falls and settles.
+        pcall(function()
+            local shell = obj:get_physics_shell()
+            if shell then shell:unfreeze() end
+        end)
+    end
+end
+
+-- Startup runs on actor updates: the FPV dialog must not capture the camera or
+-- keyboard while the player is watching the chassis power up on the ground.
+local function update_ground_startup()
+    local f = flight
+    -- Only the actual launch/spool phases belong here. In particular, the
+    -- post-detonation signal-loss phase must not try to re-sync a chassis that
+    -- has already been consumed by the explosion.
+    if not f or (f.phase ~= "ground" and f.phase ~= "spooling") then return end
+    if f.destroyed then
+        local id = f.obj_id
+        stop("FPV drone destroyed during startup.", true)
+        queue_world_destroy(id)
+        return
+    end
+    if not db.actor or not db.actor:alive() or level.name() ~= f.map then
+        stop("FPV startup cancelled.")
+        return
+    end
+    local now = time_global()
+    local world = sync_physical_object(f)
+    if world == "pending" then
+        if now >= f.spawn_deadline then stop("Drone offline. Approach it to recover it.") end
+        return
+    end
+    if not world then stop("Drone unavailable. Startup cancelled."); return end
+    f.pos:set(world:position())
+    if f.pos:distance_to(db.actor:position()) > 6 then
+        stop("Startup cancelled: you moved away from the drone.")
+        return
+    end
+    if not f.ground_started then f.ground_started = now end
+    local elapsed = now - f.ground_started
+    if elapsed >= 650 and not f.beep_one then
+        f.beep_one = true
+        f.start_sound = play_positional_oneshot("fpvd\\fpv_arm_beep", f.pos)
+    end
+    if elapsed >= 1050 and not f.beep_two then
+        f.beep_two = true
+        if f.start_sound then f.start_sound:stop() end
+        f.start_sound = play_positional_oneshot("fpvd\\fpv_arm_beep", f.pos)
+    end
+    if elapsed >= 1600 and not f.motor_sound then
+        f.phase = "spooling"
+        if f.start_sound then f.start_sound:stop() end
+        f.start_sound = play_positional_oneshot("fpvd\\fpv_startup", f.pos)
+        f.motor_sound = sound_object("fpvd\\fpv_motor_move")
+        f.motor_sound:play_at_pos(db.actor, f.pos, 0, sound_object.s3d + sound_object.looped)
+    end
+    if f.motor_sound then
+        f.motor_sound.volume = MOTOR_IDLE_VOLUME * clamp((elapsed - 1600) / 1600, 0.05, 1)
+        f.motor_sound.frequency = 0.65 + 0.35 * clamp((elapsed - 1600) / 1600, 0, 1)
+        if f.motor_sound.set_position then f.motor_sound:set_position(f.pos) end
+    end
+    if elapsed < 3600 then return end
+    f.phase = "flying"
+    -- Do not draw the chassis through the FPV camera.  The physical object
+    -- remains present and visible again as soon as control is released.
+    set_drone_render_visible(f.obj_id, false)
+    f.pitch, f.roll = 0, 0
+    pcall(function()
+        world:force_set_rotation(vector():set(f.yaw, MODEL_PITCH_OFFSET, 0))
+    end)
+    pcall(function()
+        local shell = world:get_physics_shell()
+        if shell then
+            shell:unfreeze()
+            shell:apply_force(0, 0.01, 0)
+        end
+    end)
+    f.shell_frozen = false
+    f.started, f.tick, f.physics_tick, f.cam_tick, f.battery_tick = now, now, now, now, now
+    f.physics_stepped_tg = nil
+    f.physics_error = nil
+    f.last_warning = ""
+    f.last_speed = 0
+    f.last_physics_pos = f.last_physics_pos or vector():set(f.pos)
+    f.last_physics_pos:set(f.pos)
+    attach_flight_fastcall(f, world)
+    set_actor_body_visible(true)
+    start_pilot_animation()
+    GUI = GUI or FPVDroneUI()
+    GUI:ResetFlightDisplay()
+    GUI:ShowDialog(true)
+    SetCursorPosition(vector2():set(512, 384))
+    Register_UI("FPVDroneUI", "fpvd_fpv")
+end
+
+function on_game_start()
+    refresh_settings(true)
+    RegisterScriptCallback("bullet_on_hit", bullet_hit)
+    RegisterScriptCallback("actor_on_update", flush_bullet_damage)
+    RegisterScriptCallback("actor_on_update", update_ground_startup)
+    RegisterScriptCallback("actor_on_update", actor_flight_physics_fallback)
+    RegisterScriptCallback("on_key_press", function(key)
+        if not flight then return end
+        if flight.phase ~= "flying" then
+            if key == DIK_keys.DIK_ESCAPE then
+                stop("Startup cancelled. Drone can be recovered with Use.")
+            end
+            return
+        end
+        if not flight.destroyed and
+           key ~= DIK_keys.DIK_R and
+           key ~= DIK_keys.DIK_X and key ~= DIK_keys.DIK_ESCAPE then
+            flight.keys[key] = true
+        end
+    end)
+    RegisterScriptCallback("on_key_release", function(key)
+        if flight and flight.keys then
+            flight.keys[key] = nil
+        end
+    end)
+    RegisterScriptCallback("on_option_change", function()
+        local cfg = refresh_settings(true)
+        if not cfg.npc_reactions then release_attackers() end
+    end)
+    RegisterScriptCallback("physic_object_on_hit_callback", physic_hit)
+    RegisterScriptCallback("game_object_on_net_spawn", game_object_spawn)
+    RegisterScriptCallback("actor_on_update", update_pending_blasts)
+    RegisterScriptCallback("actor_on_update", update_player_drone_map_markers)
+    RegisterScriptCallback("on_before_level_changing", function()
+        clear_player_drone_map_markers()
+        stop("FPV link lost during level transition. Drone remains in the previous location.")
+    end)
+    RegisterScriptCallback("actor_on_before_death", function()
+        stop("FPV link lost. Drone remains at its last position.")
+    end)
+    RegisterScriptCallback("actor_on_net_destroy", function()
+        clear_player_drone_map_markers()
+        stop("FPV link lost. Drone remains at its last position.")
+        GUI = nil
+        cooldown = 0
+        world_hull_cache, last_hit_fingerprint = {}, {}
+        bullet_hits, physics_hits = {}, {}
+    end)
+end
