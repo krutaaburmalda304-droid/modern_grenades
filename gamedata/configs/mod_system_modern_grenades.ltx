@@ -1,0 +1,97 @@
+; ============================================================
+;  MODERN GRENADES v2 — ôèêñ (Anomaly 1.5.3)
+; ============================================================
+
+; === ÑÂÅÒÎØÓÌÎÂÀß ÃĞÀÍÀÒÀ (ÊÀÊ Â CS) ===
+[grenade_flash]:grenade_gd-05
+$spawn 					= "weapons\grenades\flash"
+visual					= dynamics\weapons\wpn_grenades\wpn_gd5.ogf
+inv_name				= st_grenade_flash
+inv_name_short			= st_grenade_flash_s
+description				= st_grenade_flash_descr
+inv_weight				= 0.180
+cost					= 1500
+blast					= 0.05
+blast_r					= 3.0
+blast_impulse			= 20
+frags					= 0
+frags_r					= 0
+frag_hit				= 0
+explode_particles		= anomaly2\electra_entrance_small
+snd_explode				= $no_sound
+destroy_time			= 1500
+
+; === ÊÎÊÒÅÉËÜ ÌÎËÎÒÎÂÀ (ÍÅÇÀÆÆ¨ÍÍÛÉ — ÇÀÃÎÒÎÂÊÀ) ===
+[molotov_unlit]:booster
+$spawn 					= "food and drugs\molotov_unlit"
+visual					= dynamics\devices\dev_vodka\dev_vodka.ogf
+inv_name				= st_molotov_unlit
+inv_name_short			= st_molotov_unlit_s
+description				= st_molotov_unlit_descr
+inv_grid_width			= 1
+inv_grid_height			= 1
+inv_grid_x				= 0
+inv_grid_y				= 61
+inv_weight				= 0.700
+cost					= 850
+eat_health				= 0
+eat_satiety				= 0
+eat_power				= 0
+eat_radiation			= 0
+eat_alcohol				= 0
+wounds_heal_perc		= 0
+use_sound				= interface\inv_matches
+use1_functor			= modern_grenades_craft.menu_light_molotov
+use1_action_functor		= modern_grenades_craft.action_light_molotov
+
+; === ÊÎÊÒÅÉËÜ ÌÎËÎÒÎÂÀ (ÏÎÄÎÆÆ¨ÍÍÛÉ — ÁÎÅÂÎÉ) ===
+[grenade_molotov]:grenade_rgd5
+$spawn 					= "weapons\grenades\molotov"
+visual					= dynamics\devices\dev_vodka\dev_vodka.ogf
+inv_name				= st_grenade_molotov
+inv_name_short			= st_grenade_molotov_s
+description				= st_grenade_molotov_descr
+inv_grid_width			= 1
+inv_grid_height			= 1
+inv_grid_x				= 0
+inv_grid_y				= 61
+inv_weight				= 0.650
+cost					= 900
+blast					= 0.05
+blast_r					= 3.0
+blast_impulse			= 10
+frags					= 0
+frags_r					= 0
+frag_hit				= 0
+explode_particles		= explosions\explosion_barrel
+snd_explode				= anomaly\fireball_blow
+destroy_time			= 1200
+
+; === ÏÊÌ-ÏÓÍÊÒÛ ÊĞÀÔÒÀ (ÎÁÛ×ÍÛÉ ÏÀÒ×, ÍÅ OVERRIDE! ![] ÓÁÈÂÀË ÏĞÅÄÌÅÒÛ) ===
+[vodka]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
+
+[vodka2]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
+
+[vodka_quality]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
+
+[bandage]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
+
+[textile_patch_b]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
+
+[textile_patch_m]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
+
+[textile_patch_e]
+use2_functor			= modern_grenades_craft.menu_craft_molotov
+use2_action_functor		= modern_grenades_craft.action_craft_molotov
